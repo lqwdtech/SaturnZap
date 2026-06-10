@@ -118,8 +118,7 @@ def test_fetch_402_with_payment():
         "payment_hash": "abc123",
         "preimage": "pre456",
         "amount_msat": 100_000,
-        "amount_sats": 100,
-        "fee_sats": 1,
+        "fee_msat": 1_000,
     }
 
     with (
@@ -257,6 +256,31 @@ def test_fetch_spending_cap_exceeded():
             l402.fetch("https://api.example.com", max_sats=100)
 
 
+def test_fetch_spending_cap_msat_exact():
+    """An invoice 1 msat over the cap must be rejected (no floor rounding)."""
+    challenge_header = 'LSAT macaroon="testmac", invoice="lntbs500n1ptest"'
+
+    resp_402 = httpx.Response(
+        402,
+        text="Payment Required",
+        headers={"www-authenticate": challenge_header},
+        request=httpx.Request("GET", "https://api.example.com"),
+    )
+
+    with (
+        patch("httpx.Client") as mock_client,
+        patch("ldk_node.Bolt11Invoice") as mock_inv_cls,
+    ):
+        instance = mock_client.return_value.__enter__.return_value
+        instance.request.return_value = resp_402
+
+        mock_inv = mock_inv_cls.from_str.return_value
+        mock_inv.amount_milli_satoshis.return_value = 100_001  # cap + 1 msat
+
+        with pytest.raises(SystemExit):
+            l402.fetch("https://api.example.com", max_sats=100)
+
+
 # ── CLI integration tests ───────────────────────────────────────
 
 
@@ -339,7 +363,7 @@ def test_stale_token_evicted(tmp_path, monkeypatch):
     mock_pay = {
         "payment_id": "payid_new",
         "payment_hash": "newhash", "preimage": "newpre",
-        "amount_msat": 100_000, "amount_sats": 100, "fee_sats": 0,
+        "amount_msat": 100_000, "fee_msat": 0,
     }
 
     with (
@@ -355,6 +379,67 @@ def test_stale_token_evicted(tmp_path, monkeypatch):
 
     assert result.http_status == 200
     assert result.payment_hash == "newhash"
+
+
+def test_stale_token_401_evicted_from_cache(tmp_path, monkeypatch):
+    """A cached token rejected with 401 should be evicted from the cache."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    url = "https://api.reject.com"
+    l402._save_token(url, "LSAT old_mac:old_pre")
+
+    resp_401 = httpx.Response(
+        401, text="",
+        request=httpx.Request("GET", url),
+    )
+    resp_200 = httpx.Response(
+        200, text='{"ok": true}',
+        request=httpx.Request("GET", url),
+    )
+
+    with patch("httpx.Client") as mock_client:
+        instance = mock_client.return_value.__enter__.return_value
+        # First call (with stale token) -> 401, retry without auth -> 200
+        instance.request.side_effect = [resp_401, resp_200]
+
+        result = l402.fetch(url)
+
+    assert result.http_status == 200
+    assert l402._load_cached_token(url) is None
+
+
+def test_token_not_cached_without_preimage():
+    """A payment with no preimage must not poison the token cache."""
+    challenge_header = 'LSAT macaroon="mac_np", invoice="lntbs100n1ptest"'
+
+    resp_402 = httpx.Response(
+        402, text="Payment Required",
+        headers={"www-authenticate": challenge_header},
+        request=httpx.Request("GET", "https://api.nopre.com"),
+    )
+    resp_200 = httpx.Response(
+        200, text='{"ok": true}',
+        request=httpx.Request("GET", "https://api.nopre.com"),
+    )
+
+    mock_pay = {
+        "payment_id": "payid_np",
+        "payment_hash": "hash_np",
+        "preimage": None,
+        "amount_msat": 100_000,
+    }
+
+    with (
+        patch("httpx.Client") as mock_client,
+        patch("saturnzap.payments.pay_invoice", return_value=mock_pay),
+        patch("saturnzap.l402._save_token") as mock_save,
+    ):
+        instance = mock_client.return_value.__enter__.return_value
+        instance.request.side_effect = [resp_402, resp_200]
+
+        result = l402.fetch("https://api.nopre.com")
+
+    assert result.http_status == 200
+    mock_save.assert_not_called()
 
 
 def test_cache_key_length():

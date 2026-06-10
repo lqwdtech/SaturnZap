@@ -375,3 +375,49 @@ def test_request_inbound_unreachable_emits_hint():
     assert result["announce"] is False
     assert result["announce_reason"] == "unreachable"
     assert result["warnings"] == ["hint-text"]
+
+
+def test_request_inbound_rejects_non_positive_amount():
+    """request_inbound must reject zero and negative amounts at the boundary."""
+    with pytest.raises(SystemExit):
+        liquidity.request_inbound(0)
+    with pytest.raises(SystemExit):
+        liquidity.request_inbound(-5)
+
+
+def test_request_inbound_cli_mainnet_requires_confirmation():
+    """On mainnet, request-inbound without --yes must prompt (and cancel on 'n')."""
+    import saturnzap.config as cfg
+    old = cfg._active_network
+    try:
+        cfg.set_network("bitcoin")
+        with patch("saturnzap.liquidity.request_inbound") as mock_req:
+            result = runner.invoke(
+                app,
+                ["liquidity", "request-inbound", "--amount-sats", "500000"],
+                input="n\n",
+            )
+        assert result.exit_code != 0
+        mock_req.assert_not_called()
+    finally:
+        cfg._active_network = old
+
+
+def test_request_inbound_cli_mainnet_yes_skips_prompt():
+    """--yes skips the mainnet confirmation prompt."""
+    import saturnzap.config as cfg
+    old = cfg._active_network
+    try:
+        cfg.set_network("bitcoin")
+        with patch(
+            "saturnzap.liquidity.request_inbound",
+            return_value={"user_channel_id": "ucid"},
+        ) as mock_req:
+            result = runner.invoke(
+                app,
+                ["liquidity", "request-inbound", "--amount-sats", "500000", "--yes"],
+            )
+        assert result.exit_code == 0
+        mock_req.assert_called_once()
+    finally:
+        cfg._active_network = old

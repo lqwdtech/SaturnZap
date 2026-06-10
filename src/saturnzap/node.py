@@ -46,10 +46,21 @@ def _use_ipc() -> bool:
 
 
 def _ipc(method: str, **params: object) -> object:
-    """Send an IPC call to the daemon.  Convenience wrapper."""
-    from saturnzap.ipc import ipc_call
+    """Send an IPC call to the daemon.  Convenience wrapper.
 
-    return ipc_call(method, params if params else None)
+    If the daemon has gone away, IPC mode is dropped so the next call
+    re-detects (and can fall back to a local ephemeral node).
+    """
+    global _ipc_mode  # noqa: PLW0603
+    from saturnzap.ipc import IPCConnectionError, ipc_call
+
+    try:
+        if params:
+            return ipc_call(method, params)
+        return ipc_call(method)
+    except IPCConnectionError:
+        _ipc_mode = False
+        raise
 
 # File that records whether the node should be running (simple PID-less flag)
 _RUNNING_FLAG = "node.active"
@@ -801,18 +812,15 @@ def _parse_channel_rejection() -> str | None:
     # LDK logs close reasons in two forms:
     # ERROR: "Closed channel <id> due to close-required error: <reason>"
     # INFO:  "Channel <id> closed due to: <reason>"
-    try:
-        for line in reversed(tail.splitlines()):
-            if "closed due to" in line.lower() or "close-required" in line.lower():
-                for marker in [
-                    "close-required error: ",
-                    "closed due to: ",
-                ]:
-                    idx = line.lower().find(marker)
-                    if idx != -1:
-                        return line[idx + len(marker):].strip()
-    except Exception:  # noqa: BLE001
-        return None
+    for line in reversed(tail.splitlines()):
+        if "closed due to" in line.lower() or "close-required" in line.lower():
+            for marker in [
+                "close-required error: ",
+                "closed due to: ",
+            ]:
+                idx = line.lower().find(marker)
+                if idx != -1:
+                    return line[idx + len(marker):].strip()
     return None
 
 

@@ -372,7 +372,7 @@ def test_get_status_routes_via_ipc(tmp_path, monkeypatch):
         with patch("saturnzap.ipc.ipc_call", return_value={"pubkey": "02abc"}) as mock:
             result = node_mod.get_status()
         assert result == {"pubkey": "02abc"}
-        mock.assert_called_once_with("get_status", None)
+        mock.assert_called_once_with("get_status")
     finally:
         node_mod._ipc_mode = False
 
@@ -388,7 +388,7 @@ def test_get_balance_routes_via_ipc(tmp_path, monkeypatch):
         with patch("saturnzap.ipc.ipc_call", return_value=mock_ret) as mock:
             result = node_mod.get_balance()
         assert result == mock_ret
-        mock.assert_called_once_with("get_balance", None)
+        mock.assert_called_once_with("get_balance")
     finally:
         node_mod._ipc_mode = False
 
@@ -421,7 +421,7 @@ def test_list_channels_routes_via_ipc(tmp_path, monkeypatch):
         with patch("saturnzap.ipc.ipc_call", return_value=[]) as mock:
             result = node_mod.list_channels()
         assert result == []
-        mock.assert_called_once_with("list_channels", None)
+        mock.assert_called_once_with("list_channels")
     finally:
         node_mod._ipc_mode = False
 
@@ -437,7 +437,7 @@ def test_stop_routes_via_ipc(tmp_path, monkeypatch):
         mock_ret = {"message": "Shutdown signal sent."}
         with patch("saturnzap.ipc.ipc_call", return_value=mock_ret) as mock:
             node_mod.stop()
-        mock.assert_called_once_with("shutdown", None)
+        mock.assert_called_once_with("shutdown")
         assert node_mod._ipc_mode is False
     finally:
         node_mod._ipc_mode = False

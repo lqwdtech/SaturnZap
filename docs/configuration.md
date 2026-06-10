@@ -239,7 +239,8 @@ Three ways to select a network (highest priority first):
 ### Mainnet Safety
 
 When the active network is `bitcoin`, commands that spend funds (`send`, `pay`,
-`keysend`, `channels open`) display a confirmation prompt:
+`keysend`, `channels open`, `liquidity request-inbound`) display a confirmation
+prompt:
 
 ```
 ⚠ MAINNET — This will spend real bitcoin. Continue? [y/N]
@@ -249,6 +250,10 @@ To skip the prompt (for automation):
 
 - Pass `--yes` / `-y` to the command
 - Set `SZ_MAINNET_CONFIRM=yes` in the environment
+
+`sz setup --auto` applies the same gate to its inbound-channel step: in a
+non-interactive session without `--yes` or `SZ_MAINNET_CONFIRM=yes`, the step is
+skipped with an explanatory `reason` instead of spending funds.
 
 > **Note:** The default network is `"bitcoin"` (mainnet). Use `--network signet`
 > for development and testing with free test coins.

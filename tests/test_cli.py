@@ -692,3 +692,44 @@ def test_setup_auto_includes_announce_decision_step(monkeypatch, mock_node):
     assert ann["announce"] is False
     assert ann["reason"] == "unreachable"
     assert "hint" in ann
+
+
+def test_setup_auto_mainnet_inbound_requires_confirmation(monkeypatch, mock_node):
+    """On mainnet (default), the inbound spend step is skipped without --yes."""
+    monkeypatch.setenv("SZ_PASSPHRASE", "testpw")
+    mock_node.onchain_payment.return_value.new_address.return_value = "bc1qaddr"
+
+    with (
+        patch("saturnzap.node.build_node", return_value=mock_node),
+        patch("saturnzap.liquidity.request_inbound") as mock_req,
+    ):
+        result = runner.invoke(app, ["setup", "--auto"])
+
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    inbound = next(s for s in data["steps"] if s["step"] == "inbound")
+    assert inbound["skipped"] is True
+    assert "mainnet confirmation" in inbound["reason"]
+    mock_req.assert_not_called()
+
+
+def test_setup_auto_mainnet_inbound_with_env_confirm(monkeypatch, mock_node):
+    """SZ_MAINNET_CONFIRM=yes lets setup --auto request inbound on mainnet."""
+    monkeypatch.setenv("SZ_PASSPHRASE", "testpw")
+    monkeypatch.setenv("SZ_MAINNET_CONFIRM", "yes")
+    mock_node.onchain_payment.return_value.new_address.return_value = "bc1qaddr"
+
+    with (
+        patch("saturnzap.node.build_node", return_value=mock_node),
+        patch(
+            "saturnzap.liquidity.request_inbound",
+            return_value={"channel": "info"},
+        ) as mock_req,
+    ):
+        result = runner.invoke(app, ["setup", "--auto"])
+
+    assert result.exit_code == 0
+    data = json.loads(result.output)
+    inbound = next(s for s in data["steps"] if s["step"] == "inbound")
+    assert inbound["skipped"] is False
+    mock_req.assert_called_once()

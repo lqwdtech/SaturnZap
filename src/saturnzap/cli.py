@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from typing import Annotated
 
 import typer
@@ -86,6 +87,28 @@ def _confirm_mainnet(yes: bool = False) -> None:
         default=False,
     ):
         output.error("CANCELLED", "Mainnet operation cancelled by user.")
+
+
+def _mainnet_spend_allowed(yes: bool = False) -> bool:
+    """Non-fatal variant of ``_confirm_mainnet`` for multi-step commands.
+
+    Returns True when spending may proceed: non-mainnet network, ``--yes``,
+    ``SZ_MAINNET_CONFIRM=yes``, or an interactive operator confirming the
+    prompt. Returns False (instead of exiting) so callers can skip the
+    spending step and continue.
+    """
+    from saturnzap.config import get_network
+
+    if get_network() != "bitcoin":
+        return True
+    if yes or os.environ.get("SZ_MAINNET_CONFIRM", "").lower() == "yes":
+        return True
+    if sys.stdin.isatty():
+        return typer.confirm(
+            "\u26a0  MAINNET — This will spend real bitcoin. Continue?",
+            default=False,
+        )
+    return False
 
 
 @app.callback()
@@ -273,11 +296,20 @@ def setup(
         int,
         typer.Option("--inbound-sats", help="Inbound liquidity to request (sats)."),
     ] = 100_000,
+    yes: Annotated[
+        bool,
+        typer.Option(
+            "--yes", "-y",
+            help="Skip mainnet confirmation for the inbound channel step.",
+        ),
+    ] = False,
 ) -> None:
     """Guided first-run: init wallet, generate address, optionally open channel.
 
     Idempotent — skips steps that are already complete.
     Use --auto for fully non-interactive setup (requires SZ_PASSPHRASE env var).
+    On mainnet, the inbound channel step spends real bitcoin and requires
+    --yes, SZ_MAINNET_CONFIRM=yes, or an interactive confirmation.
     """
     from saturnzap import keystore
     from saturnzap import node as node_mod
@@ -366,6 +398,15 @@ def setup(
                 ),
                 "onchain_sats": onchain_sats,
                 "required_sats": min_bootstrap_sats,
+            })
+        elif not _mainnet_spend_allowed(yes):
+            steps.append({
+                "step": "inbound",
+                "skipped": True,
+                "reason": (
+                    "mainnet confirmation required — re-run with --yes "
+                    "or set SZ_MAINNET_CONFIRM=yes"
+                ),
             })
         else:
             try:
@@ -1131,10 +1172,15 @@ def liquidity_request_inbound(
         str | None,
         typer.Option("--region", help="Target LQWD region code (e.g. CA, US, JP)"),
     ] = None,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Skip mainnet confirmation prompt."),
+    ] = False,
 ) -> None:
     """Request inbound liquidity from an LQWD node."""
     from saturnzap import liquidity
 
+    _confirm_mainnet(yes)
     info = liquidity.request_inbound(amount_sats, region)
     output.ok(**info)
 

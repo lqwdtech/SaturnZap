@@ -17,6 +17,9 @@ from saturnzap.config import data_dir, load_config
 FORMAT_VERSION = 1
 PBKDF2_ITERATIONS = 600_000
 
+# Sanity cap on backup file size — real backups are well under 1 MB.
+MAX_BACKUP_BYTES = 10_485_760  # 10 MB
+
 
 def _derive_key(passphrase: str, salt: bytes) -> bytes:
     kdf = PBKDF2HMAC(
@@ -116,6 +119,12 @@ def restore(input_path: Path, passphrase: str) -> dict:
     input_path = Path(input_path)
     if not input_path.exists():
         output.error("FILE_NOT_FOUND", f"Backup file not found: {input_path}")
+
+    if input_path.stat().st_size > MAX_BACKUP_BYTES:
+        output.error(
+            "INVALID_BACKUP",
+            "Backup file exceeds the 10 MB size limit.",
+        )
 
     try:
         backup_data = json.loads(input_path.read_text())

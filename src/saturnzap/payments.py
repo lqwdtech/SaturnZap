@@ -57,6 +57,7 @@ def _wait_for_payment_terminal(
 
     pid_str = str(payment_id)
     deadline = time.monotonic() + timeout
+    last_err: Exception | None = None
     while time.monotonic() < deadline:
         try:
             for p in node.list_payments():
@@ -72,16 +73,16 @@ def _wait_for_payment_terminal(
                         out["failure_reason"] = reason
                     return out
                 break  # found, still pending
-        except Exception:  # noqa: BLE001, S110
-            pass  # transient errors — keep polling
+        except Exception as exc:  # noqa: BLE001
+            last_err = exc  # transient errors — keep polling
         time.sleep(_PAYMENT_POLL_INTERVAL)
-    return {
-        "status": "pending",
-        "message": (
-            f"Payment did not reach a terminal state within {timeout}s. "
-            f"Check 'sz transactions' for the final status."
-        ),
-    }
+    message = (
+        f"Payment did not reach a terminal state within {timeout}s. "
+        f"Check 'sz transactions' for the final status."
+    )
+    if last_err is not None:
+        message += f" (status polling hit an error: {last_err})"
+    return {"status": "pending", "message": message}
 
 
 def _extract_preimage(node: object, payment_id: object) -> str | None:
@@ -103,10 +104,24 @@ def _extract_preimage(node: object, payment_id: object) -> str | None:
     return None
 
 
-def _ipc(method: str, **params: object) -> object:
-    from saturnzap.ipc import ipc_call
+def _lookup_fee_msat(node: object, payment_id: object) -> int | None:
+    """Return ``fee_paid_msat`` for a payment, or None if unavailable."""
+    pid_str = str(payment_id)
+    try:
+        for p in node.list_payments():  # type: ignore[attr-defined]
+            if str(p.id) != pid_str:
+                continue
+            fee = getattr(p, "fee_paid_msat", None)
+            return int(fee) if fee is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+    return None
 
-    return ipc_call(method, params if params else None)
+
+def _ipc(method: str, **params: object) -> object:
+    from saturnzap.node import _ipc as node_ipc
+
+    return node_ipc(method, **params)
 
 
 def create_invoice(
@@ -191,11 +206,11 @@ def pay_invoice(
         and max_sats is not None
         and invoice_amount_msat > max_sats * 1000
     ):
-            output.error(
-                "EXCEEDS_MAX_SATS",
-                f"Invoice amount ({invoice_amount_msat // 1000} sats) "
-                f"exceeds spending cap ({max_sats} sats).",
-            )
+        output.error(
+            "EXCEEDS_MAX_SATS",
+            f"Invoice amount ({invoice_amount_msat // 1000} sats) "
+            f"exceeds spending cap ({max_sats} sats).",
+        )
 
     # Pre-flight balance check
     if invoice_amount_msat is not None:
@@ -232,6 +247,9 @@ def pay_invoice(
             )
         if terminal["status"] == "pending":
             result["message"] = terminal["message"]
+
+    # Routing fee (known once the payment settles; None while pending)
+    result["fee_msat"] = _lookup_fee_msat(node, payment_id)
 
     # Post-payment capacity warnings
     from saturnzap import liquidity

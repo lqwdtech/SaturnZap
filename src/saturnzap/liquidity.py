@@ -143,9 +143,9 @@ def balance_warnings(balance: dict) -> list[str]:
 def get_status() -> dict:
     """Return a liquidity status report with per-channel health and recommendations."""
     if _use_ipc():
-        from saturnzap.ipc import ipc_call
+        from saturnzap.node import _ipc
 
-        return ipc_call("get_liquidity_status")
+        return _ipc("get_liquidity_status")
     balance = node.get_balance()
     channels = balance["channels"]
     cfg = load_liquidity_config()
@@ -204,13 +204,12 @@ def request_inbound(
     Currently implemented as a channel open with push_msat.
     TODO: Replace with LSPS2 JIT channel request when LQWD fleet supports it.
     """
+    if amount_sats <= 0:
+        output.error("INVALID_ARGS", "amount_sats must be positive.")
     if _use_ipc():
-        from saturnzap.ipc import ipc_call
+        from saturnzap.node import _ipc
 
-        return ipc_call(
-            "request_inbound",
-            {"amount_sats": amount_sats, "region": region},
-        )
+        return _ipc("request_inbound", amount_sats=amount_sats, region=region)
     if region:
         nodes = lqwd.list_nodes(region)
         if not nodes:

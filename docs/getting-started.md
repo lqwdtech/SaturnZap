@@ -245,9 +245,12 @@ The node will restart automatically on the next command that requires it.
 SaturnZap is designed for non-interactive use. Set `SZ_PASSPHRASE` in the environment
 and all read and setup commands run without prompts.
 
-On **mainnet**, spending commands (`send`, `pay`, `keysend`, `channels open`) show a
-confirmation prompt. Pass `--yes` or set `SZ_MAINNET_CONFIRM=yes` in the environment
-to skip it. Signet and testnet never prompt.
+On **mainnet**, spending commands (`send`, `pay`, `keysend`, `channels open`,
+`liquidity request-inbound`) show a confirmation prompt. Pass `--yes` or set
+`SZ_MAINNET_CONFIRM=yes` in the environment to skip it. Signet and testnet never
+prompt. The inbound-channel step of `sz setup --auto` follows the same rule — in a
+non-interactive session it is skipped (with a reason in the JSON output) unless
+confirmation is provided.
 
 For **MCP-compatible agents** (Claude Desktop, Cursor, VS Code), see the
 [MCP Server Guide](mcp-server.md) — no CLI wrapping needed.

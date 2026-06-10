@@ -356,6 +356,7 @@ Variable-amount invoice (`--amount-sats 0`):
   "payment_id": "pay_abc123...",
   "payment_hash": "abc123...",
   "amount_msat": 1000000,
+  "fee_msat": 1000,
   "preimage": "deadbeef01234567...",
   "message": "Payment sent.",
   "warnings": ["Low outbound (15%) on channel with 03992d76a7ea… — consider opening a new channel or receiving payments."]
@@ -364,6 +365,9 @@ Variable-amount invoice (`--amount-sats 0`):
 
 The `preimage` field is the proof-of-payment. It is `null` if LDK has not yet
 resolved the preimage (rare — typically available immediately after payment).
+
+The `fee_msat` field is the routing fee paid, in millisatoshis. It is `null`
+while the payment is still pending (the fee is known once the payment settles).
 
 The `warnings` field is an optional array, present only when outbound channel
 capacity drops below the configured threshold (default: 20%) after the payment.
@@ -420,8 +424,15 @@ With L402 payment (402 → pay → retry):
 
 The `body` field is parsed as JSON if possible, otherwise returned as a raw string.
 
+The `amount_sats` and `fee_sats` fields are derived from the underlying Lightning
+payment. `fee_sats` is `null` if the routing fee is not yet known (payment still
+pending). Both are `null` when no payment was needed.
+
 The `warnings` field propagates from the underlying payment — present only when
 channel capacity is low after the L402 invoice payment.
+
+The spending cap (`--max-sats` / `SZ_CLI_MAX_SPEND_SATS`) is enforced with
+millisatoshi precision — an invoice of 100,001 msat is rejected by a 100-sat cap.
 
 ---
 
@@ -457,6 +468,10 @@ channel capacity is low after the L402 invoice payment.
 **Health labels:** `healthy` (≥40), `warning` (≥20), `critical` (<20).
 
 ### `sz liquidity request-inbound --amount-sats 500000`
+
+On mainnet this command spends real bitcoin (channel fees) and shows the standard
+confirmation prompt. Pass `--yes` / `-y` or set `SZ_MAINNET_CONFIRM=yes` to skip it.
+`amount_sats` must be positive.
 
 ```json
 {

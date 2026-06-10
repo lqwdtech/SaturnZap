@@ -31,6 +31,12 @@ from saturnzap.output import CommandError
 # Maximum message size (1 MB) — guards against malformed input.
 MAX_MSG_BYTES = 1_048_576
 
+# Maximum total response size accepted by the IPC client (10 MB).
+MAX_RESPONSE_BYTES = 10_485_760
+
+# Drop connections that stay idle (no complete request line) this long.
+CONNECTION_IDLE_TIMEOUT = 60.0
+
 SOCKET_NAME = "sz.sock"
 
 # Module-level shutdown event — set by the ``shutdown`` IPC method so
@@ -103,9 +109,16 @@ class IPCServer:
         if self._path.exists():
             self._path.unlink()
 
-        self._server = await asyncio.start_unix_server(
-            self._handle_connection, path=str(self._path),
-        )
+        # Create the socket owner-only from the start (umask) — avoids a
+        # brief world-connectable window before the chmod below.
+        old_umask = os.umask(0o177)
+        try:
+            self._server = await asyncio.start_unix_server(
+                self._handle_connection, path=str(self._path),
+                limit=MAX_MSG_BYTES,
+            )
+        finally:
+            os.umask(old_umask)
         # Restrict socket to owner only
         os.chmod(self._path, 0o600)
 
@@ -132,7 +145,21 @@ class IPCServer:
     ) -> None:
         try:
             while True:
-                line = await reader.readline()
+                try:
+                    line = await asyncio.wait_for(
+                        reader.readline(), timeout=CONNECTION_IDLE_TIMEOUT,
+                    )
+                except TimeoutError:
+                    break  # idle client — drop the connection
+                except (asyncio.LimitOverrunError, ValueError):
+                    # Request line exceeded the stream buffer limit
+                    writer.write(
+                        _encode({"error": {"code": "MSG_TOO_LARGE",
+                                           "message": "Request exceeds 1 MB"},
+                                 "id": None}),
+                    )
+                    await writer.drain()
+                    break
                 if not line:
                     break
                 if len(line) > MAX_MSG_BYTES:
@@ -274,6 +301,8 @@ def ipc_call(
             if not chunk:
                 raise IPCConnectionError("Daemon closed connection")
             buf += chunk
+            if len(buf) > MAX_RESPONSE_BYTES:
+                raise IPCConnectionError("Daemon response exceeded 10 MB")
             while b"\n" in buf:
                 line, buf = buf.split(b"\n", 1)
                 msg = _decode(line)

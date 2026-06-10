@@ -41,6 +41,11 @@ def _save_token(url: str, token: str) -> None:
     path.chmod(0o600)
 
 
+def _delete_token(url: str) -> None:
+    """Remove a cached token (e.g. when the server rejects it)."""
+    (_cache_dir() / _cache_key(url)).unlink(missing_ok=True)
+
+
 # ── L402 parsing ─────────────────────────────────────────────────
 
 @dataclass
@@ -134,12 +139,13 @@ def fetch(
     from saturnzap.node import _use_ipc
 
     if _use_ipc():
-        from saturnzap.ipc import ipc_call
+        from saturnzap.node import _ipc
 
-        result = ipc_call("l402_fetch", {
-            "url": url, "method": method, "headers": headers,
-            "body": body, "max_sats": max_sats, "timeout": timeout,
-        })
+        result = _ipc(
+            "l402_fetch",
+            url=url, method=method, headers=headers,
+            body=body, max_sats=max_sats, timeout=timeout,
+        )
         return FetchResult(**result)
 
     req_headers = dict(headers or {})
@@ -154,8 +160,10 @@ def fetch(
     with httpx.Client(timeout=timeout, follow_redirects=True) as client:
         resp = client.request(method, url, headers=req_headers, content=body)
 
-        # If we used a cached token and still got 402, token is stale
-        if resp.status_code == 402 and cached:
+        # If we used a cached token and it was rejected (402 re-challenge
+        # or 401/403 auth failure), evict it and retry fresh.
+        if resp.status_code in (401, 402, 403) and cached:
+            _delete_token(url)
             req_headers.pop("Authorization", None)
             resp = client.request(method, url, headers=req_headers, content=body)
 
@@ -188,24 +196,28 @@ def fetch(
         pay_result = payments.pay_invoice(challenge.invoice)
 
         # Build authorization header: LSAT <macaroon>:<preimage>
-        preimage = pay_result.get("preimage", "")
+        preimage = pay_result.get("preimage") or ""
         auth_token = f"LSAT {challenge.macaroon}:{preimage}"
         req_headers["Authorization"] = auth_token
 
-        # Cache the token for future requests to the same URL
-        _save_token(url, auth_token)
+        # Cache only complete tokens — a missing preimage would poison
+        # the cache with an unusable credential.
+        if preimage:
+            _save_token(url, auth_token)
 
         # Retry the original request with the token
         resp2 = client.request(method, url, headers=req_headers, content=body)
 
+        amount_msat = pay_result.get("amount_msat")
+        fee_msat = pay_result.get("fee_msat")
         elapsed = int((time.monotonic() - t0) * 1000)
         return FetchResult(
             url=url,
             http_status=resp2.status_code,
             body=resp2.text,
             payment_hash=pay_result.get("payment_hash"),
-            amount_sats=pay_result.get("amount_sats"),
-            fee_sats=pay_result.get("fee_sats"),
+            amount_sats=amount_msat // 1000 if amount_msat is not None else None,
+            fee_sats=fee_msat // 1000 if fee_msat is not None else None,
             duration_ms=elapsed,
             headers=dict(resp2.headers),
             warnings=pay_result.get("warnings", []),
@@ -221,8 +233,10 @@ def _check_invoice_amount(invoice_str: str, max_sats: int) -> None:
     inv = Bolt11Invoice.from_str(invoice_str)
     amount_msat = inv.amount_milli_satoshis()
     if amount_msat is not None:
-        amount_sats = amount_msat // 1000
-        if amount_sats > max_sats:
+        # Ceiling division — the cap is a hard limit, so 1 msat over the
+        # cap must be rejected (matches the msat-exact check in pay_invoice).
+        amount_sats = -(-amount_msat // 1000)
+        if amount_msat > max_sats * 1000:
             output.error(
                 "SPENDING_CAP_EXCEEDED",
                 f"Invoice requires {amount_sats} sats but cap is {max_sats} sats.",
