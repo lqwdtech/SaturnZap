@@ -816,6 +816,17 @@ def peers_add(
     output.ok(node_id=node_id, address=address, message="Peer added.")
 
 
+@peers_app.command("connect", hidden=True)
+def peers_connect(
+    target: Annotated[
+        str,
+        typer.Argument(help="Peer address as <pubkey>@<host>:<port>"),
+    ],
+) -> None:
+    """Alias for `sz peers add` (LND-style ``connect`` nomenclature)."""
+    peers_add(target)
+
+
 @peers_app.command("remove")
 def peers_remove(
     pubkey: Annotated[str, typer.Argument(help="Peer public key to disconnect.")],
