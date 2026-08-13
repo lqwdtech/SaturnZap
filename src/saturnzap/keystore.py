@@ -47,6 +47,24 @@ def generate_mnemonic() -> str:
     return generate_entropy_mnemonic(None)
 
 
+def _atomic_write_private(path: Path, data: bytes) -> None:
+    """Write *data* to *path* atomically with 0o600 permissions.
+
+    Writes to a temp file (owner-only from creation), fsyncs, then renames
+    into place so a crash can never leave a partial or world-readable file.
+    """
+    import os
+
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
 def save_encrypted(mnemonic: str, passphrase: str) -> Path:
     """Encrypt *mnemonic* with *passphrase* and write to disk.
 
@@ -77,11 +95,26 @@ def save_encrypted(mnemonic: str, passphrase: str) -> Path:
     sp = seed_path()
     slp = salt_path()
 
-    slp.write_bytes(salt)
-    sp.write_bytes(encrypted)
-    # Restrict permissions to owner-only
-    sp.chmod(0o600)
-    slp.chmod(0o600)
+    # Exclusive lock closes the is_initialized() TOCTOU race: two concurrent
+    # init/restore processes could otherwise both pass the caller's check and
+    # overwrite each other's seed.
+    import fcntl
+
+    lock_fd = os.open(data_dir() / ".seed.lock", os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        if sp.exists():
+            from saturnzap import output
+            output.error(
+                "ALREADY_INITIALIZED",
+                "A seed already exists at this path. Refusing to overwrite it.",
+            )
+        # Salt first: the seed file is the initialization marker, so a crash
+        # here leaves a harmless orphan salt — never a seed without its salt.
+        _atomic_write_private(slp, salt)
+        _atomic_write_private(sp, encrypted)
+    finally:
+        os.close(lock_fd)
     return sp
 
 

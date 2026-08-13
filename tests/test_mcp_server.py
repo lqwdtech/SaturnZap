@@ -119,6 +119,53 @@ def test_list_lqwd_nodes_filtered():
     assert result["nodes"][0]["region"] == "CA"
 
 
+def _fake_l402_result(**overrides):
+    from types import SimpleNamespace
+
+    defaults = dict(
+        url="https://example.com",
+        http_status=200,
+        payment_hash=None,
+        amount_sats=None,
+        fee_sats=None,
+        duration_ms=1,
+        body="{}",
+        warnings=None,
+    )
+    defaults.update(overrides)
+    return SimpleNamespace(**defaults)
+
+
+def test_l402_env_cap_is_hard_ceiling(monkeypatch):
+    """A client-supplied max_sats cannot raise the server-level env cap."""
+    from unittest.mock import patch
+
+    monkeypatch.setenv("SZ_MCP_MAX_SPEND_SATS", "100")
+    with patch("saturnzap.l402.fetch", return_value=_fake_l402_result()) as m:
+        mcp_server.l402_fetch("https://example.com", max_sats=999_999)
+    assert m.call_args.kwargs["max_sats"] == 100
+
+
+def test_l402_env_cap_applies_when_no_max_sats(monkeypatch):
+    monkeypatch.setenv("SZ_MCP_MAX_SPEND_SATS", "100")
+    with patch_l402() as m:
+        mcp_server.l402_fetch("https://example.com")
+    assert m.call_args.kwargs["max_sats"] == 100
+
+
+def test_l402_client_cap_can_tighten(monkeypatch):
+    monkeypatch.setenv("SZ_MCP_MAX_SPEND_SATS", "100")
+    with patch_l402() as m:
+        mcp_server.l402_fetch("https://example.com", max_sats=50)
+    assert m.call_args.kwargs["max_sats"] == 50
+
+
+def patch_l402():
+    from unittest.mock import patch
+
+    return patch("saturnzap.l402.fetch", return_value=_fake_l402_result())
+
+
 def test_list_lqwd_nodes_unknown_region():
     """list_lqwd_nodes returns empty for unknown region."""
     result = mcp_server.list_lqwd_nodes(region="XX")

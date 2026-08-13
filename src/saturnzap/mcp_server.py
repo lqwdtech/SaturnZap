@@ -462,10 +462,12 @@ def l402_fetch(
 
     from saturnzap import l402
 
-    # Apply server-level spending cap from env
+    # Server-level spending cap from env is a hard ceiling — a client-supplied
+    # max_sats can only tighten it, never raise it.
     env_cap = os.environ.get("SZ_MCP_MAX_SPEND_SATS")
-    if env_cap and max_sats is None:
-        max_sats = int(env_cap)
+    if env_cap:
+        server_cap = int(env_cap)
+        max_sats = server_cap if max_sats is None else min(max_sats, server_cap)
 
     result = l402.fetch(url, method=method, body=body, max_sats=max_sats)
 

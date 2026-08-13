@@ -126,18 +126,16 @@ def test_disk_full_on_seed_save(tmp_path, monkeypatch):
     from saturnzap import keystore
 
     mnemonic = keystore.generate_mnemonic()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
 
-    # Make the directory read-only to simulate write failure
-    data_dir = tmp_path / "saturnzap"
-    data_dir.mkdir()
-    (data_dir / "seed.salt").touch()  # Create file first
-
-    def fail_write(self, data):
-        raise OSError("No space left on device")
-
-    with patch.object(type(keystore.seed_path()), "write_bytes", fail_write):  # noqa: SIM117
+    # Fail at the atomic rename — the final seed path must never receive
+    # a partial write.
+    with patch("os.replace", side_effect=OSError("No space left on device")):  # noqa: SIM117
         with pytest.raises(OSError):
             keystore.save_encrypted(mnemonic, "testpass")
+
+    assert not keystore.seed_path().exists()
+    assert not keystore.is_initialized()
 
 
 # ── Concurrent-safe JSON output ──────────────────────────────────

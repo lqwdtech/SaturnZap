@@ -186,9 +186,10 @@ amount exceeds this cap, the payment is rejected.
 
 ### Global cap
 
-Set `SZ_MCP_MAX_SPEND_SATS` to enforce a maximum on all `l402_fetch` calls. This acts
-as a safety net — the agent cannot overspend on any single L402 request even if the
-agent doesn't pass `max_sats` explicitly.
+Set `SZ_MCP_MAX_SPEND_SATS` to enforce a maximum on all `l402_fetch` calls. This is
+a hard ceiling: a `max_sats` parameter supplied by the client can only tighten the
+limit, never raise it. The agent cannot overspend on any single L402 request even
+if it passes a larger `max_sats` explicitly.
 
 ```json
 {

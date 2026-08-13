@@ -58,6 +58,40 @@ def test_load_missing_seed_fails(tmp_data_dir):
         keystore.load_mnemonic("anything")
 
 
+def test_save_encrypted_refuses_overwrite(tmp_data_dir, capsys):
+    """A second save must never overwrite an existing seed."""
+    import json
+
+    mnemonic = keystore.generate_mnemonic()
+    keystore.save_encrypted(mnemonic, "pw")
+    with pytest.raises(SystemExit):
+        keystore.save_encrypted(keystore.generate_mnemonic(), "pw")
+    err = json.loads(capsys.readouterr().err)
+    assert err["code"] == "ALREADY_INITIALIZED"
+    # Original seed is intact and still decrypts
+    assert keystore.load_mnemonic("pw") == mnemonic
+
+
+def test_save_encrypted_leaves_no_temp_files(tmp_data_dir):
+    keystore.save_encrypted("abandon " * 23 + "art", "pw")
+    leftovers = list(keystore.seed_path().parent.glob("*.tmp"))
+    assert leftovers == []
+
+
+def test_salt_file_permissions(tmp_data_dir):
+    keystore.save_encrypted("abandon " * 23 + "art", "pw")
+    assert (keystore.salt_path().stat().st_mode & 0o777) == 0o600
+
+
+def test_orphan_salt_does_not_block_init(tmp_data_dir):
+    """A crash between salt and seed writes must not brick re-initialization."""
+    slp = keystore.salt_path()
+    slp.parent.mkdir(parents=True, exist_ok=True)
+    slp.write_bytes(b"0" * 16)
+    keystore.save_encrypted("abandon " * 23 + "art", "pw")
+    assert keystore.load_mnemonic("pw") == "abandon " * 23 + "art"
+
+
 # ── Additional tests ─────────────────────────────────────────────
 
 
@@ -128,6 +162,7 @@ def test_different_encryptions_produce_different_salt(tmp_data_dir):
     keystore.save_encrypted("abandon " * 23 + "art", "pw")
     salt1 = keystore.salt_path().read_bytes()
 
+    keystore.seed_path().unlink()  # deliberate wipe — overwrite is refused
     keystore.save_encrypted("abandon " * 23 + "art", "pw")
     salt2 = keystore.salt_path().read_bytes()
 

@@ -199,12 +199,21 @@ def check_static_bandit(result: ScanResult, profile: dict) -> None:
         _p(f"  ... and {len(serious) - 3} more")
 
 
+def _pip_audit_cmd() -> list[str]:
+    """Prefer the project venv's pip-audit so the scan reflects the
+    dependencies that actually ship, not the system Python's."""
+    venv_audit = Path(__file__).resolve().parent.parent / ".venv" / "bin" / "pip-audit"
+    if venv_audit.exists():
+        return [str(venv_audit)]
+    return ["pip-audit"]
+
+
 def check_static_pip_audit(result: ScanResult, profile: dict | None = None) -> None:
     """Run pip-audit for known vulnerabilities in dependencies."""
     _p("\n📦 Static: pip-audit (dependency vulnerabilities)...")
     result.total += 1
     rc, stdout, stderr = _run_tool(
-        ["pip-audit", "--format=json", "--desc", "--progress-spinner=off"],
+        [*_pip_audit_cmd(), "--format=json", "--desc", "--progress-spinner=off"],
         timeout=120,
     )
 

@@ -98,6 +98,7 @@ def test_different_saves_produce_different_salts():
     keystore.save_encrypted(m1, "testpass")
     salt1 = keystore.salt_path().read_bytes()
 
+    keystore.seed_path().unlink()  # deliberate wipe — overwrite is refused
     keystore.save_encrypted(m1, "testpass")
     salt2 = keystore.salt_path().read_bytes()
 

@@ -31,7 +31,7 @@ dependencies = [
     "ldk-node==0.7.0",
     "python-dotenv>=1.2.2",
     "httpx>=0.28.1",
-    "mcp>=1.26",
+    "mcp>=1.26,<2",
 ]
 
 [project.urls]
@@ -94,4 +94,5 @@ dev = [
     "pytest>=8.0",
     "ruff>=0.9",
     "pyyaml>=6.0",
+    "pip-audit>=2.10",
 ]
