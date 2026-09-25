@@ -40,7 +40,7 @@ def main_cli() -> None:
             "  curl -LsSf https://raw.githubusercontent.com"
             "/lqwdtech/SaturnZap/main/install.sh | sh\n"
             "Manual paths:\n"
-            "  pip install vendor/ldk_node-0.7.0-py3-none-any.whl\n"
+            "  uv sync\n"
             "  uv tool install saturnzap --find-links "
             "https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.3.1",
             file=sys.stderr,
@@ -196,10 +196,9 @@ def init(
     ] = False,
 ) -> None:
     """Generate seed, encrypt it, and start the Lightning node."""
-    import os
     from pathlib import Path
 
-    from saturnzap import keystore
+    from saturnzap import backup, keystore
     from saturnzap import node as node_mod
 
     if no_mnemonic_stdout and not backup_to:
@@ -213,22 +212,14 @@ def init(
 
     mnemonic = keystore.generate_mnemonic()
     passphrase = keystore.get_passphrase(confirm=True)
-    path = keystore.save_encrypted(mnemonic, passphrase)
 
     backup_path: Path | None = None
     if backup_to:
-        backup_path = Path(backup_to).expanduser().resolve()
+        backup_path = Path(backup_to).expanduser()
         backup_path.parent.mkdir(parents=True, exist_ok=True)
-        # Write with restrictive permissions to prevent races between create
-        # and chmod. O_EXCL also avoids overwriting an existing file silently.
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-        fd = os.open(str(backup_path), flags, 0o600)
-        try:
-            os.write(fd, (mnemonic + "\n").encode("utf-8"))
-        finally:
-            os.close(fd)
-        # Defensive: ensure mode is 0600 even if umask widened it.
-        os.chmod(backup_path, 0o600)
+        backup_path = backup.write_backup_file(backup_path, (mnemonic + "\n").encode())
+
+    path = keystore.save_encrypted(mnemonic, passphrase)
 
     preset_applied = False
     if for_lqwd_faucet:
@@ -626,8 +617,11 @@ def send(
     ],
     amount_sats: Annotated[
         int | None,
-        typer.Option("--amount", "-a", help="Amount in sats (omit to send all)."),
+        typer.Option("--amount", "-a", help="Amount in sats."),
     ] = None,
+    sweep: Annotated[
+        bool, typer.Option("--all", help="Explicitly sweep spendable on-chain funds."),
+    ] = False,
     yes: Annotated[
         bool,
         typer.Option("--yes", "-y", help="Skip mainnet confirmation prompt."),
@@ -637,7 +631,7 @@ def send(
     from saturnzap import node as node_mod
 
     _confirm_mainnet(yes)
-    txid = node_mod.send_onchain(address, amount_sats)
+    txid = node_mod.send_onchain(address, amount_sats, sweep=sweep)
     output.ok(txid=txid, amount_sats=amount_sats, send_all=amount_sats is None)
 
 
@@ -885,7 +879,12 @@ def peers_trusted_list() -> None:
 
     cfg = load_node_config()
     user_trusted = list(cfg.get("trusted_peers_no_reserve") or [])
-    fleet = mainnet_trusted_pubkeys() if get_network() == "bitcoin" else []
+    trust_fleet = cfg.get("trust_lqwd", True) is True
+    if os.environ.get("SZ_TRUST_LQWD") == "0":
+        trust_fleet = False
+    fleet = (
+        mainnet_trusted_pubkeys() if get_network() == "bitcoin" and trust_fleet else []
+    )
     output.ok(
         network=get_network(),
         lqwd_fleet=fleet,
@@ -904,6 +903,11 @@ _CONFIG_KEY_SPEC: dict[str, str] = {
     "node.listen_port": "Lightning P2P listen port (int).",
     "node.min_confirms": "Channel confirmation threshold (int).",
     "node.trusted_peers_no_reserve": "Trusted peers for anchor reserve waiver (list).",
+    "node.trust_lqwd": "Trust the default LQWD fleet (bool, default true).",
+    "spending.max_payment_sats": "Per-request amount plus fees ceiling (int).",
+    "spending.daily_limit_sats": "Rolling 24-hour spending ceiling (int).",
+    "spending.max_fee_sats": "Lightning routing fee ceiling (int, default 1000).",
+    "spending.allow_onchain_spending": "Allow bounded on-chain operations (bool).",
     "esplora_url": "Esplora API endpoint (string).",
     "network": "Bitcoin network: bitcoin, signet, or testnet (string).",
 }

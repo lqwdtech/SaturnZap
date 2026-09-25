@@ -199,8 +199,8 @@ def test_pay_invoice_insufficient_funds(mock_node):
         payments.pay_invoice("lntbs100000...")
 
 
-def test_pay_invoice_no_amount_skips_balance_check(mock_node):
-    """Variable-amount invoices skip the pre-flight balance check."""
+def test_pay_invoice_without_amount_cannot_bypass_budget(mock_node):
+    """Unknown amounts must never reach the sender."""
     mock_inv = MagicMock()
     mock_inv.amount_milli_satoshis.return_value = None
     mock_inv.payment_hash.return_value = "hash"
@@ -210,12 +210,11 @@ def test_pay_invoice_no_amount_skips_balance_check(mock_node):
     with (
         patch("saturnzap.payments._require_node", return_value=mock_node),
         patch("ldk_node.Bolt11Invoice.from_str", return_value=mock_inv),
+        pytest.raises(SystemExit),
     ):
-        result = payments.pay_invoice("lntbs_var...", wait=False)
+        payments.pay_invoice("lntbs_var...", wait=False)
 
-    assert result["payment_id"] == "pid"
-    assert result["amount_msat"] is None
-    assert result["preimage"] is None
+    mock_node.bolt11_payment.return_value.send.assert_not_called()
 
 
 # ── _extract_preimage ────────────────────────────────────────────

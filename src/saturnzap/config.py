@@ -108,7 +108,10 @@ def data_dir() -> Path:
     """Return the network-namespaced data directory, creating it if needed."""
     network = get_network()
     p = Path(user_data_dir(APP_NAME)) / network
-    p.mkdir(parents=True, exist_ok=True)
+    if p.is_symlink() or p.parent.is_symlink():
+        raise ValueError("Wallet data directories must not be symlinks.")
+    p.mkdir(mode=0o700, parents=True, exist_ok=True)
+    p.chmod(0o700)
     return p
 
 

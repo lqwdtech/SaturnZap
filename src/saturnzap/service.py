@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -21,7 +22,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStartPre=/usr/bin/test -f {seed_path}
+ExecStartPre=:/usr/bin/test -f {seed_path}
 ExecStart={exec_start}
 Restart=on-failure
 RestartSec=10
@@ -29,6 +30,21 @@ User={user}
 EnvironmentFile={env_path}
 Environment=SZ_MAINNET_CONFIRM=yes
 WorkingDirectory={work_dir}
+UMask=0077
+TimeoutStopSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths={data_path} {config_path}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+AmbientCapabilities=
 StandardOutput=journal
 StandardError=journal
 
@@ -39,22 +55,46 @@ WantedBy=multi-user.target
 
 def _render_env_file(passphrase: str) -> str:
     """Render the EnvironmentFile contents with passphrase + extra vars."""
-    lines = [f"SZ_PASSPHRASE={passphrase}"]
-    for var in ("SZ_REGION", "SZ_ESPLORA_URL", "SZ_MCP_MAX_SPEND_SATS"):
+    from saturnzap.config import get_network
+
+    def quoted(value: str) -> str:
+        if any(character in value for character in ("\n", "\r", "\0")):
+            from saturnzap import output
+            output.error("INVALID_ARGS", "Service environment must be single-line.")
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    lines = [
+        f"SZ_PASSPHRASE={quoted(passphrase)}", f"SZ_NETWORK={quoted(get_network())}",
+    ]
+    for var in (
+        "SZ_REGION", "SZ_ESPLORA_URL", "SZ_MCP_MAX_SPEND_SATS",
+        "SZ_MAX_SPEND_SATS", "SZ_DAILY_SPEND_SATS", "SZ_MAX_ROUTING_FEE_SATS",
+        "SZ_ALLOW_ONCHAIN_SPENDING", "SZ_MCP_DAILY_SPEND_SATS",
+        "SZ_MCP_ALLOWED_TOOLS", "SZ_MCP_ALLOW_SWEEP", "SZ_MCP_MNEMONIC_BACKUP",
+        "SZ_TRUST_LQWD",
+        "SZ_ALIAS", "SZ_TRUSTED_PEERS_NO_RESERVE", "XDG_DATA_HOME", "XDG_CONFIG_HOME",
+    ):
         val = os.environ.get(var)
-        if val:
-            lines.append(f"{var}={val}")
+        if val is not None:
+            lines.append(f"{var}={quoted(val)}")
     return "\n".join(lines) + "\n"
+
+
+def _unit_quote(value: str) -> str:
+    if any(character in value for character in ("\n", "\r", "\0")):
+        raise ValueError("Unsafe service path.")
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
 
 
 def _find_sz_executable() -> str:
     """Locate the sz CLI entrypoint."""
     sz = shutil.which("sz")
     if sz:
-        return sz
+        return _unit_quote(sz)
     # Fallback: python -m saturnzap.cli approach
     import sys
-    return f"{sys.executable} -m saturnzap.cli"
+    return f"{_unit_quote(sys.executable)} -m saturnzap.cli"
 
 
 def generate_unit(passphrase_env: bool = True) -> str:
@@ -68,21 +108,25 @@ def generate_unit(passphrase_env: bool = True) -> str:
     """
     del passphrase_env  # no longer embedded in unit
     user = os.environ.get("USER", "root")
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*\$?", user):
+        raise ValueError("Invalid service user.")
     work_dir = os.getcwd()
 
     # Resolve the seed file path for ExecStartPre check
-    from saturnzap.config import data_dir
+    from saturnzap.config import config_dir, data_dir, get_network
     seed_path = str(data_dir() / "seed.enc")
 
     sz_path = _find_sz_executable()
-    exec_start = f"{sz_path} start --daemon"
+    exec_start = f":{sz_path} --network {get_network()} start --daemon"
 
     return _UNIT_TEMPLATE.format(
         exec_start=exec_start,
         user=user,
-        env_path=str(_ENV_PATH),
-        work_dir=work_dir,
-        seed_path=seed_path,
+        env_path=_unit_quote(str(_ENV_PATH)),
+        work_dir=_unit_quote(work_dir),
+        seed_path=_unit_quote(seed_path),
+        data_path=_unit_quote(str(data_dir())),
+        config_path=_unit_quote(str(config_dir())),
     )
 
 
@@ -105,8 +149,9 @@ def install() -> dict:
     # Write the EnvironmentFile (0o600 — contains passphrase) BEFORE the unit
     _ENV_DIR.mkdir(parents=True, exist_ok=True)
     _ENV_DIR.chmod(0o700)
-    _ENV_PATH.write_text(_render_env_file(passphrase))
-    _ENV_PATH.chmod(0o600)
+    from saturnzap.keystore import _atomic_write_private
+
+    _atomic_write_private(_ENV_PATH, _render_env_file(passphrase).encode())
 
     # Write the unit file — safe to be world-readable (no secrets inside)
     unit_content = generate_unit()

@@ -62,7 +62,7 @@ curl -LsSf https://raw.githubusercontent.com/lqwdtech/SaturnZap/main/install.sh 
 
 # Or, if you prefer the explicit uv invocation:
 # uv tool install saturnzap \
-#   --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.3.2
+#   --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.0
 
 # Set passphrase (required — encrypts the seed on disk)
 export SZ_PASSPHRASE="your-secure-passphrase"
@@ -127,19 +127,25 @@ you're evaluating this skill, read this section before installing.
 **1. Installs a vendored wheel from GitHub Releases.** The `--find-links` flag pulls
 the `ldk-node` Python bindings wheel from the SaturnZap GitHub Releases page. This is
 because `ldk-node` is not yet published to PyPI. The wheel is built from the official
-LDK Node v0.7.0 source, vendored in-repo at `vendor/ldk_node-0.7.0-py3-none-any.whl`,
+LDK Node v0.7.0 source with patched dependencies, packaged as `0.7.0.post1`
+in `vendor/ldk_node-0.7.0.post1-py3-none-linux_x86_64.whl`,
 and its SHA256 is pinned in `vendor/ldk_node.sha256` (verified in CI on every push).
 
 **2. Emits a BIP39 mnemonic on first init.** `sz init` prints the 24-word recovery
 phrase **exactly once**, to stdout, so the operator can back it up. It is never
 re-emitted by any other command. It is also never sent over the network. Losing the
-mnemonic means losing the funds; that is the self-custody tradeoff.
+mnemonic means losing the on-chain recovery keys. A mnemonic alone does not
+restore current Lightning channel state. Agent hosts must use a new private
+`--backup-to` destination with `--no-mnemonic-stdout`; existing files are refused.
+MCP initialization never returns the mnemonic and requires an operator-configured
+`SZ_MCP_MNEMONIC_BACKUP` destination.
 
 **3. Passphrase injection via `openclaw.json`.** The passphrase decrypts the seed
 file (Fernet AES-128 + PBKDF2, 600k iterations). It must be available on every
 wallet operation. Two options:
-- **Environment variable (recommended):** `export SZ_PASSPHRASE=...` in your shell
-  profile or systemd unit. Never written to disk by SaturnZap.
+- **Environment variable (recommended):** supply `SZ_PASSPHRASE` through a secret
+  store or private service environment. Service installation writes a `0600`
+  EnvironmentFile; never put the passphrase inline in a world-readable unit.
 - **`openclaw.json`:** convenient for agents, but the passphrase lives in that file
   at rest. Use only if the file itself is protected (`0600`, encrypted home dir,
   etc.).
@@ -152,14 +158,23 @@ opening port 9735 via UFW if UFW is active.
 
 **What this skill does NOT do:**
 - Transmit the seed or passphrase anywhere
-- Contact any server except Esplora (Bitcoin chain data) and peers you explicitly add
-- Run with elevated privileges
-- Modify any system config outside the Lightning listen port
+- Send funds without invoking wallet operations (subject to configured budgets)
+
+Network access includes Esplora, peers, reachability services and requested L402
+URLs; setup may select an LQWD peer automatically. Service installation modifies
+systemd configuration and may require administrative privileges. A root install
+runs the service as root, with a systemd sandbox, not as a dedicated wallet user.
 
 **Operator responsibilities:**
 - Back up the 24-word mnemonic offline before funding the wallet
 - Use a strong passphrase (12+ chars; minimum enforced at init)
-- Set `SZ_MCP_MAX_SPEND_SATS` to cap agent spending
+- Configure wallet-wide `SZ_MAX_SPEND_SATS` / `SZ_DAILY_SPEND_SATS` for CLI agents.
+  MCP defaults to 1,000 sats per request and 10,000 per rolling 24 hours, including
+  routing fees. Use `SZ_MCP_ALLOWED_TOOLS` to restrict available actions.
+- Never clear pending budget reservations or L402 markers automatically. Inspect
+  transaction history and ask the operator to reconcile unknown outcomes.
+- On-chain/channel operations under bounded policy require operator opt-in.
+  CLI sweeps require `--all`; MCP additionally requires `SZ_MCP_ALLOW_SWEEP=1`.
 - Review `docs/security-scenarios.md` in the SaturnZap repo for the full threat model
 
 For the full security architecture, see

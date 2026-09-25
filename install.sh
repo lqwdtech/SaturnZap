@@ -1,192 +1,101 @@
 #!/usr/bin/env sh
-#
-# SaturnZap one-line installer.
-#
-# Usage:
-#   curl -LsSf https://raw.githubusercontent.com/lqwdtech/SaturnZap/main/install.sh | sh
-#
-# Optional environment variables:
-#   SZ_VERSION  Pin a specific SaturnZap release tag (default: latest GitHub release).
-#               Example: SZ_VERSION=v1.3.0 sh install.sh
-#   SZ_PREFIX   Install prefix passed to `uv tool install`. Default: uv's default.
-#
-# What this script does:
-#   1. Ensures `uv` is installed (installs to ~/.local/bin if missing).
-#   2. Resolves the latest SaturnZap GitHub Release tag (or honours $SZ_VERSION).
-#   3. Downloads the saturnzap and ldk-node wheels from that release into a
-#      temporary directory.
-#   4. Runs `uv tool install saturnzap --find-links <tmpdir>` so uv resolves the
-#      vendored ldk-node wheel locally instead of failing on PyPI.
-#   5. Cleans up the temporary directory.
-#
-# Why this exists:
-#   `ldk-node` is not yet published to PyPI, so a plain `uv tool install
-#   saturnzap` fails to resolve dependencies. This installer hides the
-#   `--find-links` plumbing behind a single command.
-#
-#   On macOS the release wheel is Linux-only, so we additionally build the
-#   ldk-node wheel from upstream source (one-time, ~5–10 min). This branch
-#   is removed once ldk-node ships on PyPI.
-
+# SaturnZap installer. SZ_VERSION pins a tag; SZ_PREFIX selects an install prefix.
 set -eu
 
-REPO="lqwdtech/SaturnZap"
-GITHUB_API="https://api.github.com/repos/${REPO}"
-GITHUB_DL="https://github.com/${REPO}/releases/download"
+log() { printf '==> %s\n' "$*"; }
+err() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-log() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
-err() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
-
-need() {
-    command -v "$1" >/dev/null 2>&1 || err "required tool '$1' not found in PATH"
-}
-
-need curl
-need tar  # only used if we ever need the sdist; keep guard for clear errors
-
-OS=$(uname -s)
-
-# --- 1. ensure uv -----------------------------------------------------------
-
+command -v curl >/dev/null 2>&1 || err "curl is required"
 if ! command -v uv >/dev/null 2>&1; then
-    log "uv not found, installing to ~/.local/bin"
-    curl -LsSf https://astral.sh/uv/install.sh | sh
-    # The uv installer drops the binary in ~/.local/bin; make sure this shell
-    # session can find it for the rest of the script.
-    if [ -d "$HOME/.local/bin" ]; then
-        PATH="$HOME/.local/bin:$PATH"
-        export PATH
-    fi
-    command -v uv >/dev/null 2>&1 || err "uv install reported success but 'uv' is still not in PATH; add ~/.local/bin to PATH and re-run"
+    curl --proto '=https' --tlsv1.2 -LsSf https://astral.sh/uv/install.sh | sh
+    PATH="$HOME/.local/bin:$PATH"
+    export PATH
 fi
-log "uv: $(command -v uv) ($(uv --version 2>/dev/null || echo unknown))"
-
-# --- 2. resolve version -----------------------------------------------------
-
-if [ "${SZ_VERSION:-}" = "" ]; then
-    log "resolving latest SaturnZap release tag"
-    # Parse the JSON without jq to keep the install script dependency-free.
-    SZ_VERSION=$(curl -sL "${GITHUB_API}/releases/latest" \
-        | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' \
-        | head -n 1)
-    [ -n "$SZ_VERSION" ] || err "could not determine latest release tag from GitHub"
-fi
-log "installing SaturnZap ${SZ_VERSION}"
-
-# Strip the leading "v" for use in the wheel filename.
-SZ_NUM="${SZ_VERSION#v}"
-
-# --- 3. download wheels into a temp dir -------------------------------------
-
+command -v uv >/dev/null 2>&1 || err "uv is not available"
+uv python install 3.12
+PYTHON=$(uv python find 3.12)
 WORKDIR=$(mktemp -d -t saturnzap-install.XXXXXX)
 trap 'rm -rf "$WORKDIR"' EXIT INT TERM
+export WORKDIR
+export SZ_VERSION="${SZ_VERSION:-}"
 
-# Try to fetch the explicit asset list so we pick up whatever ldk_node wheel
-# is shipped with this release (in case the version pin changes later).
-log "fetching release asset list"
-ASSETS=$(curl -sL "${GITHUB_API}/releases/tags/${SZ_VERSION}" \
-    | sed -n 's/.*"name": *"\([^"]*\.whl\)".*/\1/p' \
-    | sort -u)
+log "Resolving release and verifying asset digests"
+"$PYTHON" - <<'PY'
+import hashlib
+import json
+import os
+import platform
+import re
+import urllib.request
+from pathlib import Path
 
-if [ -z "$ASSETS" ]; then
-    err "no wheels found on release ${SZ_VERSION}"
-fi
+api = "https://api.github.com/repos/lqwdtech/SaturnZap/releases/"
+version = os.environ["SZ_VERSION"]
+if version and not re.fullmatch(r"v\d+\.\d+\.\d+", version):
+    raise SystemExit("SZ_VERSION must be a stable version tag such as v1.4.0")
+url = api + ("tags/" + version if version else "latest")
+with urllib.request.urlopen(url, timeout=30) as response:
+    release = json.load(response)
+tag = release["tag_name"]
+if not re.fullmatch(r"v\d+\.\d+\.\d+", tag) or release.get("draft"):
+    raise SystemExit("Invalid release metadata")
+assets = {asset["name"]: asset for asset in release["assets"]}
+wallet = f"saturnzap-{tag[1:]}-py3-none-any.whl"
+required = [wallet]
+if platform.system() == "Darwin":
+    required += ["build_ldk.py", "ldk-node.Cargo.lock", "uniffi-bindgen.Cargo.lock"]
+elif platform.system() == "Linux":
+    matches = [name for name in assets if re.fullmatch(
+        rf"ldk_node-[\w.]+-py3-none-linux_{re.escape(platform.machine())}\.whl", name,
+    )]
+    if len(matches) != 1:
+        raise SystemExit("No supported native wheel for this Linux architecture")
+    required += matches
+else:
+    raise SystemExit("Supported platforms: Linux and macOS")
+directory = Path(os.environ["WORKDIR"])
+for name in required:
+    asset = assets.get(name)
+    if not asset or not re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest") or ""):
+        raise SystemExit(f"Missing asset or SHA256 digest: {name}")
+    if asset["size"] > 150_000_000:
+        raise SystemExit(f"Oversized asset: {name}")
+    digest = hashlib.sha256()
+    size = 0
+    with urllib.request.urlopen(asset["browser_download_url"], timeout=90) as response:
+        with (directory / name).open("xb") as output:
+            while chunk := response.read(1024 * 1024):
+                size += len(chunk)
+                if size > asset["size"]:
+                    raise SystemExit(f"Size mismatch: {name}")
+                digest.update(chunk)
+                output.write(chunk)
+    if size != asset["size"] or "sha256:" + digest.hexdigest() != asset["digest"]:
+        raise SystemExit(f"Digest mismatch: {name}")
+    print(f"Verified {name}")
+(directory / "wallet-name").write_text(wallet + "\n")
+PY
 
-for asset in $ASSETS; do
-    log "downloading ${asset}"
-    curl -sSL --fail \
-        -o "${WORKDIR}/${asset}" \
-        "${GITHUB_DL}/${SZ_VERSION}/${asset}" \
-        || err "failed to download ${asset}"
-done
-
-# --- 3a. macOS: replace the Linux ldk-node wheel with one built from source ---
-#
-# The ldk_node-*-py3-none-any.whl shipped on the SaturnZap release bundles a
-# Linux .so. On macOS we ignore it and build a matching .dylib-bearing wheel
-# from upstream. When ldk-node lands on PyPI this whole branch goes away.
-
-if [ "$OS" = "Darwin" ]; then
-    log "macOS detected — building the ldk-node wheel from source"
-    log "(this happens once per install and takes ~5–10 minutes)"
-
-    need git
-    need python3
-
-    # Determine the LDK version from the wheel name we already downloaded so
-    # we build the matching upstream tag. The release ships a single
-    # py3-none-any wheel for ldk_node.
-    LDK_LINUX_WHEEL=$(ls "${WORKDIR}"/ldk_node-*-py3-none-any.whl 2>/dev/null | head -n1)
-    [ -n "$LDK_LINUX_WHEEL" ] || err "no ldk_node wheel found in release assets"
-    LDK_VERSION=$(basename "$LDK_LINUX_WHEEL" | sed -n 's/^ldk_node-\([0-9][0-9.]*\).*/\1/p')
-    [ -n "$LDK_VERSION" ] || err "could not parse LDK version from $LDK_LINUX_WHEEL"
-    log "matching ldk-node release: v${LDK_VERSION}"
-
-    # Rust toolchain (required by upstream's build script).
+if [ "$(uname -s)" = "Darwin" ]; then
+    command -v git >/dev/null 2>&1 || err "git is required for a macOS build"
     if ! command -v cargo >/dev/null 2>&1; then
-        log "Rust toolchain not found — installing via rustup"
         curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
             | sh -s -- -y --default-toolchain stable --profile minimal
-        # shellcheck disable=SC1091
         . "$HOME/.cargo/env"
     fi
-    command -v cargo >/dev/null 2>&1 \
-        || err "cargo still not in PATH; add ~/.cargo/bin to PATH and re-run"
-
-    BUILD_DIR="${WORKDIR}/ldk-node-build"
-    OUTDIR="${WORKDIR}/wheels-out"
-    mkdir -p "$OUTDIR"
-    log "cloning lightningdevkit/ldk-node@v${LDK_VERSION}"
-    git clone --depth 1 --branch "v${LDK_VERSION}" \
-        https://github.com/lightningdevkit/ldk-node.git "$BUILD_DIR" \
-        >/dev/null 2>&1 \
-        || err "failed to clone ldk-node@v${LDK_VERSION}"
-
-    log "running uniffi_bindgen_generate_python.sh (Rust compile happens here)"
-    (
-        cd "$BUILD_DIR"
-        ./scripts/uniffi_bindgen_generate_python.sh
-    ) || err "ldk-node build script failed"
-
-    # Build the wheel in an isolated venv so we don't depend on whatever
-    # setuptools the user has globally.
-    BUILD_VENV="${WORKDIR}/buildenv"
-    log "creating build venv at ${BUILD_VENV}"
-    python3 -m venv "$BUILD_VENV"
-    "$BUILD_VENV/bin/pip" install --quiet --upgrade pip setuptools wheel build \
-        || err "failed to install build dependencies in the build venv"
-
-    log "building ldk_node wheel"
-    "$BUILD_VENV/bin/python" -m build --wheel --no-isolation \
-        --outdir "$OUTDIR" "$BUILD_DIR/bindings/python" \
-        || err "ldk_node wheel build failed"
-
-    # Drop the Linux wheel and copy in the freshly-built one.
-    rm -f "$LDK_LINUX_WHEEL"
-
-    NEW_LDK_WHEEL=$(find "$OUTDIR" "$BUILD_DIR/bindings/python/dist" \
-        -maxdepth 2 -name 'ldk_node-*.whl' -print 2>/dev/null | head -n1)
-    [ -n "$NEW_LDK_WHEEL" ] || err "build produced no ldk_node wheel"
-    cp "$NEW_LDK_WHEEL" "$WORKDIR/" \
-        || err "failed to copy built wheel into $WORKDIR"
-    log "macOS wheel built: $(basename "$NEW_LDK_WHEEL")"
+    if ! cargo audit --version >/dev/null 2>&1; then
+        cargo install cargo-audit --locked
+    fi
+    uv run "$WORKDIR/build_ldk.py"
 fi
 
-# --- 4. install with uv -----------------------------------------------------
-
-PREFIX_ARG=""
 if [ -n "${SZ_PREFIX:-}" ]; then
-    PREFIX_ARG="--prefix ${SZ_PREFIX}"
+    UV_TOOL_DIR="$SZ_PREFIX/tools"
+    UV_TOOL_BIN_DIR="$SZ_PREFIX/bin"
+    export UV_TOOL_DIR UV_TOOL_BIN_DIR
 fi
-
-log "running: uv tool install saturnzap==${SZ_NUM} --find-links ${WORKDIR}"
-# shellcheck disable=SC2086 # PREFIX_ARG is intentionally unquoted to allow empty expansion
-uv tool install ${PREFIX_ARG} "saturnzap==${SZ_NUM}" --find-links "${WORKDIR}"
-
-# --- 5. done ---------------------------------------------------------------
-
-log "SaturnZap ${SZ_VERSION} installed."
-log "Try: sz --version"
-log "Next:"
-log "  export SZ_PASSPHRASE='your-secure-passphrase'"
-log "  sz setup --auto"
+read -r WALLET < "$WORKDIR/wallet-name"
+uv tool install --force --python 3.12 "$WORKDIR/$WALLET" --find-links "$WORKDIR"
+log "Installed $WALLET. Check: sz --version"
+log "Existing daemon users: restart the service after upgrading its environment."
+log "New wallets: set SZ_PASSPHRASE, then run sz init --backup-to <private-path> --no-mnemonic-stdout"

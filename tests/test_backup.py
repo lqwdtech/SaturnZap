@@ -55,6 +55,40 @@ def test_backup_file_permissions(tmp_path, initialized_wallet):
     assert mode == "0o600"
 
 
+@pytest.mark.parametrize("destination", ["existing", "symlink", "seed", "state"])
+def test_backup_refuses_unsafe_destination(tmp_path, initialized_wallet, destination):
+    from saturnzap.config import data_dir
+    from saturnzap.output import CommandError
+
+    original = tmp_path / "original"
+    original.write_bytes(b"keep this recovery material")
+    paths = {
+        "existing": original,
+        "symlink": tmp_path / "link",
+        "seed": keystore.seed_path(),
+        "state": data_dir() / "new-state-file",
+    }
+    paths["symlink"].symlink_to(original)
+    seed_before = keystore.seed_path().read_bytes()
+    with pytest.raises(CommandError):
+        backup.backup(paths[destination], "testpass")
+    assert original.read_bytes() == b"keep this recovery material"
+    assert keystore.seed_path().read_bytes() == seed_before
+    assert not paths["state"].exists()
+
+
+def test_backup_refuses_symlink_parent(tmp_path, initialized_wallet):
+    from saturnzap.output import CommandError
+
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "linked-directory"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(CommandError):
+        backup.backup(link / "backup.json", "testpass")
+    assert not (real / "backup.json").exists()
+
+
 def test_backup_fails_no_seed(tmp_path):
     out = tmp_path / "backup.json"
     with pytest.raises(SystemExit):
@@ -66,7 +100,7 @@ def test_backup_includes_l402_tokens(tmp_path, initialized_wallet):
     from saturnzap.config import data_dir
     token_dir = data_dir() / "l402_tokens"
     token_dir.mkdir(parents=True, exist_ok=True)
-    (token_dir / "abc123").write_text("LSAT mac:pre")
+    (token_dir / ("a" * 32)).write_text("LSAT mac:pre")
 
     out = tmp_path / "backup.json"
     result = backup.backup(out, "testpass")
@@ -142,8 +176,8 @@ def test_restore_l402_tokens(tmp_path, initialized_wallet):
     from saturnzap.config import data_dir
     token_dir = data_dir() / "l402_tokens"
     token_dir.mkdir(parents=True, exist_ok=True)
-    (token_dir / "tok1").write_text("LSAT mac1:pre1")
-    (token_dir / "tok2").write_text("LSAT mac2:pre2")
+    (token_dir / ("a" * 32)).write_text("LSAT mac1:pre1")
+    (token_dir / ("b" * 32)).write_text("LSAT mac2:pre2")
 
     out = tmp_path / "backup.json"
     backup.backup(out, "testpass")
@@ -158,7 +192,71 @@ def test_restore_l402_tokens(tmp_path, initialized_wallet):
     assert result["restored_l402_tokens"] == 2
 
     # Verify tokens exist
-    assert (data_dir() / "l402_tokens" / "tok1").read_text() == "LSAT mac1:pre1"
+    assert (data_dir() / "l402_tokens" / ("a" * 32)).read_text() == "LSAT mac1:pre1"
+
+
+@pytest.mark.parametrize("token_key", ["../seed.enc", "/outside/token", "invalid"])
+def test_restore_rejects_token_paths_before_seed(
+    tmp_path, initialized_wallet, token_key,
+):
+    import base64
+
+    from cryptography.fernet import Fernet
+
+    from saturnzap.output import CommandError
+
+    archive = tmp_path / "backup.json"
+    backup.backup(archive, "testpass")
+    envelope = json.loads(archive.read_text())
+    cipher = Fernet(backup._derive_key("testpass", base64.b64decode(envelope["salt"])))
+    payload = json.loads(cipher.decrypt(envelope["data"].encode()))
+    payload["l402_tokens"] = {token_key: "bad token"}
+    envelope["data"] = cipher.encrypt(json.dumps(payload).encode()).decode()
+    archive.write_text(json.dumps(envelope))
+    keystore.seed_path().unlink()
+    with pytest.raises(CommandError) as caught:
+        backup.restore(archive, "testpass")
+    assert caught.value.error_code == "INVALID_BACKUP"
+    assert not keystore.is_initialized()
+
+
+@pytest.mark.parametrize("state_kind", ["symlink", "channel_state"])
+def test_restore_refuses_existing_state(tmp_path, initialized_wallet, state_kind):
+    from saturnzap.config import data_dir
+    from saturnzap.output import CommandError
+
+    archive = tmp_path / "backup.json"
+    backup.backup(archive, "testpass")
+    original = tmp_path / "protected"
+    original.write_text("unchanged")
+    if state_kind == "symlink":
+        token_dir = data_dir() / "l402_tokens"
+        token_dir.mkdir()
+        (token_dir / ("a" * 32)).symlink_to(original)
+    else:
+        state_dir = data_dir() / "ldk"
+        state_dir.mkdir()
+        (state_dir / "channel-state").write_text("unchanged")
+    keystore.seed_path().unlink()
+    with pytest.raises(CommandError) as caught:
+        backup.restore(archive, "testpass")
+    assert caught.value.error_code == "EXISTING_WALLET_STATE"
+    assert not keystore.is_initialized()
+    assert original.read_text() == "unchanged"
+
+
+def test_init_backup_refuses_existing_file_before_seed(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from saturnzap.cli import app
+
+    monkeypatch.setenv("SZ_NETWORK", "signet")
+    destination = tmp_path / "mnemonic"
+    destination.write_text("existing recovery phrase")
+    result = CliRunner().invoke(app, ["init", "--backup-to", str(destination)])
+    assert result.exit_code != 0
+    assert destination.read_text() == "existing recovery phrase"
+    assert not keystore.is_initialized()
 
 
 def test_restore_version_mismatch(tmp_path, initialized_wallet):

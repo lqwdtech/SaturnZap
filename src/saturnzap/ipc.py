@@ -229,7 +229,11 @@ class IPCServer:
 
     def _dispatch_locked(self, handler: Callable, params: dict) -> Any:
         """Call handler under lock, capturing SystemExit from output.error()."""
-        with self._lock:
+        from saturnzap.spending import request_scope
+
+        params = dict(params)
+        limits = params.pop("_spending_limits", None)
+        with self._lock, request_scope(limits):
             return handler(**params)
 
 
@@ -404,6 +408,7 @@ def _l402_fetch_wrapper(
         "http_status": result.http_status,
         "body": result.body,
         "duration_ms": result.duration_ms,
+        "warnings": result.warnings,
     }
     if result.payment_hash:
         resp["payment_hash"] = result.payment_hash

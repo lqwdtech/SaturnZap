@@ -243,7 +243,7 @@ def test_send_onchain_send_all(mock_ldk_node):
     node._node = mock_ldk_node
 
     with patch("saturnzap.node._require_node", return_value=mock_ldk_node):
-        result = node.send_onchain("tb1qdest...", None)
+        result = node.send_onchain("tb1qdest...", None, sweep=True)
 
     assert result == "txidall"
     mock_ldk_node.onchain_payment.return_value.send_all_to_address.assert_called_once()
@@ -619,7 +619,9 @@ def test_decide_announce_config_never_no_probe():
 def test_close_channel(mock_ldk_node):
     node._node = mock_ldk_node
     mock_ldk_node.list_channels.return_value = [
-        SimpleNamespace(channel_id="ch001", user_channel_id="ch001"),
+        SimpleNamespace(
+            channel_id="ch001", user_channel_id="ch001", channel_value_sats=100_000,
+        ),
     ]
 
     with patch("saturnzap.node._require_node", return_value=mock_ldk_node):
@@ -631,7 +633,9 @@ def test_close_channel(mock_ldk_node):
 def test_force_close_channel(mock_ldk_node):
     node._node = mock_ldk_node
     mock_ldk_node.list_channels.return_value = [
-        SimpleNamespace(channel_id="ch001", user_channel_id="ch001"),
+        SimpleNamespace(
+            channel_id="ch001", user_channel_id="ch001", channel_value_sats=100_000,
+        ),
     ]
 
     with patch("saturnzap.node._require_node", return_value=mock_ldk_node):

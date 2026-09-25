@@ -217,11 +217,13 @@ sz channels list        # Individual channel states
 ### Backup Before Risky Operations
 
 ```bash
-sz backup --output /tmp/wallet-backup.json
-# ... do risky thing ...
-# If something goes wrong:
-sz restore --input /tmp/wallet-backup.json
+sz backup --output ~/wallet-backup-new.json
 ```
+
+This encrypted export recovers on-chain keys and cached tokens, not channel state.
+Existing files are never overwritten. Do not automatically call restore on failure:
+it requires an empty, stopped wallet and cannot rewind or reconstruct active
+channels. See [Backup and Recovery](security-scenarios.md#backup-and-recovery).
 
 ---
 
@@ -388,3 +390,16 @@ else:
 6. Monitor channel health with `sz liquidity status`
 7. Use `--network signet` for development and testing with free test coins
 8. Mainnet is the default — use `--yes` or `SZ_MAINNET_CONFIRM=yes` only in pipelines you trust
+
+### Version 1.4 Controls
+
+MCP defaults to 1,000 sats per request and 10,000 per rolling 24 hours, including
+routing fees. The daemon honors forwarded limits. Pending reservations survive
+restarts and reconcile from known terminal payment records. Never delete the
+ledger or L402 markers to bypass a denied payment.
+
+Use an operator tool allowlist and a separate OS account for untrusted agents.
+New MCP wallets write mnemonics only to `SZ_MCP_MNEMONIC_BACKUP`; no mnemonic
+appears in tool responses. On-chain/channel operations under bounded policy need
+operator opt-in; MCP sweeps additionally require `SZ_MCP_ALLOW_SWEEP=1` and
+`sweep=true`. See [Spending Policy](configuration.md#spending-policy).

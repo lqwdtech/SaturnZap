@@ -149,6 +149,138 @@ def test_mcp_max_spend_env_applied(monkeypatch):
     assert int(cap) == 500
 
 
+def test_persistent_budget_and_pending_reservations(monkeypatch):
+    from saturnzap import spending
+    from saturnzap.output import CommandError
+
+    monkeypatch.setenv("SZ_DAILY_SPEND_SATS", "100")
+    monkeypatch.setenv("SZ_MAX_ROUTING_FEE_SATS", "0")
+    reservation = spending.reserve(70)
+    with pytest.raises(CommandError):
+        spending.reserve(31)
+    with (
+        patch("saturnzap.spending.time.time", return_value=10**11),
+        pytest.raises(CommandError),
+    ):
+        spending.reserve(31)
+    reservation.settle(0)
+    assert spending.reserve(100).amount_sats == 100
+
+
+def test_budget_reservations_are_serialized(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from saturnzap import spending
+    from saturnzap.output import CommandError
+
+    monkeypatch.setenv("SZ_DAILY_SPEND_SATS", "100")
+    monkeypatch.setenv("SZ_MAX_ROUTING_FEE_SATS", "0")
+
+    def attempt():
+        try:
+            spending.reserve(60)
+            return True
+        except CommandError:
+            return False
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        assert sum(executor.map(lambda unused: attempt(), range(4))) == 1
+
+
+def test_cap_includes_native_routing_fee(monkeypatch):
+    from saturnzap import spending
+
+    monkeypatch.setenv("SZ_MAX_SPEND_SATS", "100")
+    reservation = spending.reserve(90)
+    assert reservation.amount_sats == 100
+    assert spending.route_parameters(reservation).max_total_routing_fee_msat == 10_000
+
+
+def test_onchain_bounded_policy_requires_operator_opt_in(monkeypatch):
+    from saturnzap import spending
+    from saturnzap.output import CommandError
+
+    monkeypatch.setenv("SZ_MAX_SPEND_SATS", "100")
+    with pytest.raises(CommandError) as caught:
+        spending.reserve(50, onchain=True)
+    assert caught.value.error_code == "SPENDING_DISABLED"
+
+
+def test_mcp_cap_blocks_keysend_at_core(monkeypatch):
+    from saturnzap import mcp_server
+
+    monkeypatch.setenv("SZ_MCP_MAX_SPEND_SATS", "10")
+    mock = _mock_node()
+    with patch("saturnzap.payments._require_node", return_value=mock):
+        result = mcp_server.keysend("02" + "ab" * 32, 100)
+    assert result["code"] == "SPENDING_CAP_EXCEEDED"
+    mock.spontaneous_payment.return_value.send.assert_not_called()
+
+
+def test_mcp_cap_propagates_through_ipc(monkeypatch):
+    from saturnzap import mcp_server, node
+
+    monkeypatch.setenv("SZ_MCP_MAX_SPEND_SATS", "10")
+    monkeypatch.setattr(node, "_ipc_mode", True)
+    with patch("saturnzap.ipc.ipc_call", return_value={}) as call:
+        mcp_server.keysend("02" + "ab" * 32, 1)
+    assert call.call_args.args[1]["_spending_limits"]["max_sats"] == 10
+
+
+def test_ipc_dispatch_enforces_request_and_operator_caps(tmp_path, monkeypatch):
+    from saturnzap import spending
+    from saturnzap.ipc import IPCServer
+    from saturnzap.output import CommandError
+
+    monkeypatch.setenv("SZ_MAX_SPEND_SATS", "5")
+    server = IPCServer(tmp_path / "socket", {})
+    with pytest.raises(CommandError):
+        server._dispatch_locked(
+            lambda: spending.reserve(6), {"_spending_limits": {"max_sats": 100}},
+        )
+
+
+def test_mcp_operator_tool_allowlist(monkeypatch):
+    from saturnzap import mcp_server
+
+    monkeypatch.setenv("SZ_MCP_ALLOWED_TOOLS", "get_balance")
+    with patch("saturnzap.payments.keysend") as send:
+        assert mcp_server.keysend("peer", 1)["code"] == "TOOL_DISABLED"
+    send.assert_not_called()
+
+
+def test_late_settlement_counts_for_full_day(monkeypatch):
+    from saturnzap import spending
+    from saturnzap.output import CommandError
+
+    monkeypatch.setenv("SZ_DAILY_SPEND_SATS", "100")
+    monkeypatch.setenv("SZ_MAX_ROUTING_FEE_SATS", "0")
+    with patch("saturnzap.spending.time.time", return_value=100000):
+        reservation = spending.reserve(80)
+    with patch("saturnzap.spending.time.time", return_value=300000):
+        reservation.settle(80)
+        with pytest.raises(CommandError):
+            spending.reserve(21)
+
+
+@pytest.mark.parametrize("status,remaining", [("FAILED", 100), ("SUCCEEDED", 40)])
+def test_pending_budget_reconciles_from_native_history(monkeypatch, status, remaining):
+    from types import SimpleNamespace
+
+    from saturnzap import spending
+
+    monkeypatch.setenv("SZ_DAILY_SPEND_SATS", "100")
+    monkeypatch.setenv("SZ_MAX_ROUTING_FEE_SATS", "0")
+    reservation = spending.reserve(60)
+    reservation.bind_payment("payment")
+    mock = MagicMock()
+    mock.list_payments.return_value = [SimpleNamespace(
+        id="payment", status=status, amount_msat=60000, fee_paid_msat=0,
+    )]
+    spending.reconcile(mock)
+    spending.reserve(remaining)
+
+
 # ── Mnemonic exposure audit ─────────────────────────────────────
 
 

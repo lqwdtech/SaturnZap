@@ -53,8 +53,12 @@ def _ipc(method: str, **params: object) -> object:
     """
     global _ipc_mode  # noqa: PLW0603
     from saturnzap.ipc import IPCConnectionError, ipc_call
+    from saturnzap.spending import request_limits
 
     try:
+        limits = request_limits()
+        if limits and any(value is not None for value in limits.values()):
+            params["_spending_limits"] = limits
         if params:
             return ipc_call(method, params)
         return ipc_call(method)
@@ -161,9 +165,11 @@ def _resolve_trusted_peers() -> list[str]:
     from saturnzap.config import load_node_config
     from saturnzap.lqwd import mainnet_trusted_pubkeys
 
-    pubkeys: list[str] = list(mainnet_trusted_pubkeys())
-
     node_cfg = load_node_config()
+    trust_fleet = node_cfg.get("trust_lqwd", True) is True
+    if os.environ.get("SZ_TRUST_LQWD") == "0":
+        trust_fleet = False
+    pubkeys: list[str] = list(mainnet_trusted_pubkeys()) if trust_fleet else []
     cfg_extra = node_cfg.get("trusted_peers_no_reserve", []) or []
     if isinstance(cfg_extra, list):
         pubkeys.extend(str(p).strip() for p in cfg_extra if p)
@@ -221,6 +227,12 @@ def stop() -> None:
         _ipc("shutdown")
         _ipc_mode = False
         return
+    _stop_local()
+
+
+def _stop_local() -> None:
+    """Stop only the node owned by this process, never an IPC daemon."""
+    global _node  # noqa: PLW0603
     flag = data_dir() / _RUNNING_FLAG
     if _node is not None:
         _node.stop()
@@ -584,14 +596,22 @@ def new_onchain_address() -> str:
     return _require_node().onchain_payment().new_address()
 
 
-def send_onchain(address: str, amount_sats: int | None = None) -> str:
+def send_onchain(
+    address: str, amount_sats: int | None = None, *, sweep: bool = False,
+) -> str:
     """Send sats on-chain. If *amount_sats* is None, send all funds."""
     from saturnzap import output
 
+    if amount_sats is None and not sweep:
+        output.error("INVALID_ARGS", "Specify an amount or explicitly enable sweep.")
+    if amount_sats is not None and sweep:
+        output.error("INVALID_ARGS", "An amount and sweep are mutually exclusive.")
     if amount_sats is not None and amount_sats <= 0:
         output.error("INVALID_ARGS", "amount_sats must be positive (omit to sweep).")
     if _use_ipc():
-        return _ipc("send_onchain", address=address, amount_sats=amount_sats)  # type: ignore[return-value]
+        return _ipc(  # type: ignore[return-value]
+            "send_onchain", address=address, amount_sats=amount_sats, sweep=sweep,
+        )
 
     node = _require_node()
     node.sync_wallets()
@@ -611,11 +631,15 @@ def send_onchain(address: str, amount_sats: int | None = None) -> str:
             "No spendable on-chain balance to send.",
         )
 
+    from saturnzap import spending
+
+    reservation = spending.reserve(int(available), onchain=True)
     op = node.onchain_payment()
     if amount_sats is None:
         txid = op.send_all_to_address(address, retain_reserve=False, fee_rate=None)
     else:
         txid = op.send_to_address(address, amount_sats, fee_rate=None)
+    reservation.settle()
     return str(txid)
 
 
@@ -851,6 +875,12 @@ def open_channel(
             push_msat=push_msat, announce=announce,
         )
     node = _require_node()
+    from saturnzap import spending
+
+    exposure = max(
+        amount_sats, int(node.list_balances().spendable_onchain_balance_sats),
+    )
+    reservation = spending.reserve(exposure, onchain=True)
     if announce:
         ucid = node.open_announced_channel(
             node_id, address, amount_sats, push_msat, None,
@@ -860,6 +890,7 @@ def open_channel(
             node_id, address, amount_sats, push_msat, None,
         )
     ucid_str = str(ucid)
+    reservation.settle()
 
     # Poll for up to 3 seconds to detect an immediate rejection.
     # The channel either appears in list_channels() (accepted) or never shows
@@ -925,7 +956,9 @@ def close_channel(channel_id: str, counterparty_node_id: str) -> None:
             f"No channel matches {channel_id!r}. Use 'sz channels list' "
             "to see channel_id / user_channel_id values.",
         )
+    reservation = _reserve_channel_close(n, ucid)
     n.close_channel(ucid, counterparty_node_id)
+    reservation.settle()
 
 
 def force_close_channel(
@@ -952,4 +985,17 @@ def force_close_channel(
             f"No channel matches {channel_id!r}. Use 'sz channels list' "
             "to see channel_id / user_channel_id values.",
         )
+    reservation = _reserve_channel_close(n, ucid)
     n.force_close_channel(ucid, counterparty_node_id, reason)
+    reservation.settle()
+
+
+def _reserve_channel_close(node, user_channel_id: str):
+    from saturnzap import spending
+
+    channel_value = next(
+        int(channel.channel_value_sats) for channel in node.list_channels()
+        if str(channel.user_channel_id) == user_channel_id
+    )
+    exposure = channel_value + int(node.list_balances().spendable_onchain_balance_sats)
+    return spending.reserve(exposure, onchain=True)

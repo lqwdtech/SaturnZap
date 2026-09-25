@@ -131,6 +131,12 @@ The `reachable` field is only present when `--check` is passed. It will be `true
 
 ## Wallet Commands
 
+### `sz send --address <address> --amount <sats>`
+
+An explicit amount is required. Use `--all` instead of `--amount` to request a
+sweep; missing both returns `INVALID_ARGS`. Mainnet confirmation still applies.
+See [Spending Policy](configuration.md#spending-policy) for on-chain restrictions.
+
 ### `sz address`
 
 ```json
@@ -369,6 +375,11 @@ resolved the preimage (rare — typically available immediately after payment).
 The `fee_msat` field is the routing fee paid, in millisatoshis. It is `null`
 while the payment is still pending (the fee is known once the payment settles).
 
+`pay` and `keysend` also return `spend_reservation_id`, identifying a durable budget
+reservation. `payment_status` is `succeeded` or `pending` when waiting; a terminal
+failure returns `PAYMENT_FAILED`. `--max-sats` includes routing fees. Variable-amount
+invoices cannot be sent without a fixed amount and return `INVALID_INVOICE`.
+
 The `warnings` field is an optional array, present only when outbound channel
 capacity drops below the configured threshold (default: 20%) after the payment.
 
@@ -433,6 +444,23 @@ channel capacity is low after the L402 invoice payment.
 
 The spending cap (`--max-sats` / `SZ_CLI_MAX_SPEND_SATS`) is enforced with
 millisatoshi precision — an invoice of 100,001 msat is rejected by a 100-sat cap.
+
+L402 payment and cached authentication require HTTPS. Cross-origin redirects,
+including HTTPS downgrades, return `UNSAFE_REDIRECT` before contacting the target.
+Same-origin redirects bind credentials and cache entries to the challenge URL.
+The authenticated retry does not follow redirects. Missing proof or a previously
+unaccepted payment returns `PAYMENT_UNRESOLVED` rather than automatically paying
+again. Inspect payment history before operator recovery; never clear pending
+markers as an automatic retry strategy.
+
+### Backup and Restore
+
+Exports always include a `warnings` entry explaining that the file is a seed
+backup, not a Lightning channel-state backup. Existing destinations return
+`BACKUP_EXISTS`; paths inside wallet state return `UNSAFE_BACKUP_PATH`.
+Restore refuses existing channel state (`EXISTING_WALLET_STATE`) and malformed
+authenticated payloads (`INVALID_BACKUP`). Config and channel lists are reference
+metadata, not restored state.
 
 ---
 
@@ -554,6 +582,18 @@ if "warnings" in result:
 | `CHANNEL_CREATION_FAILED` | Channel open failed |
 | `CHANNEL_REJECTED` | Peer rejected the channel (e.g. below minimum size) |
 | `EXCEEDS_MAX_SATS` | Invoice amount exceeds spending cap |
+| `SPENDING_CAP_EXCEEDED` | Amount plus fee reservation exceeds request or rolling budget |
+| `SPENDING_DISABLED` | Operation requires explicit operator permission |
+| `INVALID_SPENDING_POLICY` | Invalid limit or settlement configuration |
+| `TOOL_DISABLED` | MCP tool excluded by operator allowlist |
+| `BACKUP_REQUIRED` | MCP initialization needs an operator-configured backup path |
+| `BACKUP_EXISTS` | Export destination already exists |
+| `UNSAFE_BACKUP_PATH` | Export path is unsafe or inside wallet state |
+| `EXISTING_WALLET_STATE` | Restore refused because wallet/channel state exists |
+| `INVALID_BACKUP` | Invalid backup envelope, mnemonic, or token metadata |
+| `UNSAFE_REDIRECT` | Redirect changed scheme, hostname, or port |
+| `INSECURE_PAYMENT_URL` | L402 payment challenge did not use HTTPS |
+| `PAYMENT_UNRESOLVED` | Prior payment outcome/proof requires reconciliation |
 | `L402_PARSE_FAILED` | Could not parse L402/LSAT challenge |
 | `L402_NO_CHALLENGE` | HTTP 402 but no WWW-Authenticate header |
 | `UNKNOWN_LSP` | Unknown LSP name (only `lqwd` supported) |

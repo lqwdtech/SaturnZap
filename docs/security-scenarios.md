@@ -1,165 +1,119 @@
-# Security Scenarios — SaturnZap
+# Security Scenarios
 
-10 adversarial scenarios with attack vectors, current protections, and remaining gaps.
+Current as of SaturnZap 1.4.0. Application controls complement host security;
+they do not isolate an agent that can execute commands as the wallet's OS user.
 
----
+## Secret Exposure
 
-## 1. Agent Exposes Mnemonic in Chat
+MCP initialization never returns a mnemonic. The operator must pre-initialize
+through the CLI or configure `SZ_MCP_MNEMONIC_BACKUP` to a new private destination.
+CLI `init` can still print the mnemonic for interactive recovery: agent hosts must
+use `--backup-to <new-private-path> --no-mnemonic-stdout`. Export files are exclusive,
+owner-only, refuse symlinked parents, and cannot target wallet state.
 
-**Attack vector:** Agent copies the mnemonic from `sz init` output into a chat message, log file, or tool call response.
+Seeds use Fernet with PBKDF2-HMAC-SHA256, 600,000 iterations and a random salt.
+Atomic writes and a seed lock prevent torn writes and concurrent initialization.
+Strong passphrases and full-disk encryption remain important. The minimum length
+check is not an entropy estimate; same-user access to process environment can
+expose the passphrase. Never place production secrets in source control or chat.
 
-**Current protection:**
-- `sz init` outputs the mnemonic exactly once in the JSON response
-- SKILL.md warns: "Never expose the mnemonic"
-- `output.error()` never includes the mnemonic (verified by automated test)
-- Only `cli.py` init/setup emit mnemonic in `output.ok()` (verified by code scan test)
+## Spending and Prompt Injection
 
-**Gap:** No programmatic way to prevent an agent from re-emitting the mnemonic. The MCP `init_wallet` and `setup_wallet` tools return the mnemonic in their response — the calling agent could log it.
+MCP defaults to 1,000 sats per request and 10,000 per rolling 24 hours. Shared
+SQLite reservations serialize concurrent sends, survive restarts, include routing
+fees, and propagate through IPC. Native routing parameters enforce the fee ceiling.
+Operator wallet limits and explicit client limits combine by taking the minimum.
+Known terminal payment IDs reconcile; uncertain outcomes remain charged.
 
-**Mitigation:** Document clearly in agent-guide.md. Consider a `--no-mnemonic` flag for MCP responses in a future version.
+On-chain/channel operations under bounded policy are disabled unless the operator
+opts in. LDK 0.7 lacks an absolute on-chain fee ceiling; enabled operations reserve
+conservative total exposure, not just the requested transfer. Sweeps must be explicit,
+and MCP sweeps additionally require `SZ_MCP_ALLOW_SWEEP=1`.
 
----
+Use `SZ_MCP_ALLOWED_TOOLS` to expose only needed operations. Tool discovery does
+not override enforcement. These controls cannot prevent a malicious prompt from
+spending within an allowed budget, verify recipient intent, or constrain an agent
+with same-user shell access. Run untrusted agents under separate OS credentials.
+See [Spending Policy](configuration.md#spending-policy).
 
-## 2. Malicious L402 Server Returns Inflated Invoice
+## L402 Servers and Redirects
 
-**Attack vector:** An L402 endpoint returns a 402 with a WWW-Authenticate header containing a 1M sat invoice for a request that should cost 10 sats.
+Payment and cached authorization require HTTPS. Cross-origin redirects are rejected
+before contacting the new origin. Same-origin redirects cache and send credentials
+at the challenge URL; authenticated retries do not follow further redirects.
+An unresolved-payment marker is created before payment. Missing proof or rejected
+paid credentials cannot trigger an automatic second payment.
 
-**Current protection:**
-- `--max-sats` spending cap on `sz fetch` and `sz pay`
-- `SZ_MCP_MAX_SPEND_SATS` env var for MCP server-level cap
-- Pre-flight balance check prevents payment if funds are insufficient
-- `SPENDING_CAP_EXCEEDED` and `EXCEEDS_MAX_SATS` error codes returned
+Cached complete credentials may be retried. For `PAYMENT_UNRESOLVED`, inspect
+`sz transactions` and the peer's payment status first. Keep uncertain reservations
+and markers intact until an operator establishes the outcome. A successful payment
+does not guarantee the remote server will deliver useful content. Cached tokens
+remain bearer credentials protected by filesystem permissions, not encryption.
+The fetch tool is not a network sandbox: use egress controls for untrusted agents.
 
-**Gap:** If the agent calls `sz fetch` without `--max-sats`, there is no default cap. The agent must be configured to always use spending caps.
+## Backup and Recovery
 
-**Mitigation:** SKILL.md strongly recommends always using `--max-sats`. Agent-guide.md lists this as an anti-pattern.
+`sz backup` exports an encrypted mnemonic, cached tokens, and reference metadata.
+It is **not a current Lightning channel-state backup**. LDK Node 0.7 exposes no
+static-channel-backup export API in these bindings. Config, peers, and channel
+lists in the export are reference information, not automatically restored state.
 
----
+Restore validates the encrypted envelope, mnemonic checksum, token filenames and
+types before writing the seed. Existing channel state, active markers, sockets,
+and nonempty token caches block restore. Authentication does not make arbitrary
+payload paths safe. Existing export destinations are never overwritten.
 
-## 3. Compromised SZ_PASSPHRASE Env Var
+For maintenance, stop the node and take an owner-only snapshot of the entire
+network directory (including `ldk/`, seed, salt, ledger and token cache), config,
+and service configuration. Verify the archive without printing secrets. Keep
+encrypted off-host copies and test recovery on an isolated, non-networked host.
 
-**Attack vector:** Attacker reads the environment variable (e.g., via `/proc/PID/environ`, shell history, or a compromised process) and decrypts the seed file.
+**Never restore an older channel database after a node has resumed operating.**
+Stale channel state can cause fund loss. Do not run two copies of the wallet.
+Rollback application code separately from wallet state. If current channel state
+is lost, stop and obtain LDK/LSP-assisted recovery guidance; a seed-only restore
+does not guarantee recovery of active channel funds. Do not erase the spending
+ledger or L402 markers as a recovery shortcut.
 
-**Current protection:**
-- PBKDF2 with 600,000 iterations makes brute-force slow (~0.1s per attempt)
-- seed.enc and seed.salt have 0o600 permissions (owner-only read/write)
-- Passphrase is read from env or interactive prompt (never logged to stdout)
-- `sz service install` writes the passphrase to `/etc/saturnzap/saturnzap.env`
-  with `0o600` permissions (owner-only) and references it from the systemd
-  unit via `EnvironmentFile=`. The unit file itself (0o644) contains no secrets.
-- Minimum passphrase length of 12 characters enforced at init
-  (override with `SZ_ALLOW_WEAK_PASSPHRASE=1` for testing only)
+## Daemon and Host Isolation
 
-**Gap:** 12 characters is a basic length check, not a full entropy measurement.
-A weak-but-long passphrase (`aaaaaaaaaaaa`) still passes.
+MCP sessions stop only local nodes they own. Disconnecting an MCP client does not
+shut down a shared daemon, though the explicit `stop_node` tool still can.
+IPC sockets and wallet directories are owner-only. Generated systemd units use
+`UMask=0077`, `NoNewPrivileges`, an empty capability set, a private temporary
+directory, and a read-only filesystem except wallet/config paths. Secret environment
+values are quoted and atomically written to a private `EnvironmentFile`.
 
-**Mitigation:** Document passphrase best practices. Consider zxcvbn-style
-entropy scoring in a future version.
+The service still runs as the installing user; a root installation is not a
+dedicated-user deployment. Restrict SSH, maintain OS updates, and use a dedicated
+wallet account where practical. Seed locking is not a replacement for LDK's
+database locks or the one-daemon-per-wallet rule.
 
----
+## Peer Trust
 
-## 4. Two Agents Share the Same Seed File
+LQWD fleet trust permits zero-confirmation channels and anchor-reserve waivers.
+Operators can disable implicit trust with `SZ_TRUST_LQWD=0` or
+`node.trust_lqwd=false`; explicitly added peers remain trusted. Review those lists
+and restart the daemon after changes. Custom peer support is not a reputation
+system, and trusted zero-confirmation channels still carry counterparty risk.
 
-**Attack vector:** Two processes run `sz` commands concurrently against the same data directory, causing file lock conflicts or state corruption.
+## Dependency and Release Integrity
 
-**Current protection:**
-- LDK Node internally manages its database locks
-- The seed file is read-only after creation (no concurrent writes)
+1.4.0 uses the LDK 0.7 API packaged as `ldk-node==0.7.0.post1`. Its pinned upstream
+commit, production-only Cargo manifest transformation and exact dependency locks
+are captured by `vendor/build_ldk.py` and the two vendored Cargo lockfiles. Runtime
+and binding-generator locks pass RustSec's known-vulnerability gate; upstream
+`bincode` and `paste` maintenance warnings remain and are not claims of exploitation.
+Upstream integration-test-only dependencies are excluded from the wheel build.
 
-**Gap:** No explicit file locking at the SaturnZap Python level. Two `sz start` calls could race, though LDK's internal locking would likely catch this.
+Rebuild with `uv run vendor/build_ldk.py` after installing Rust and `cargo-audit`.
+Use `--refresh-lock` only when intentionally reviewing dependency updates. Python
+dependencies pass `pip-audit`; the native wheel requires the separate Rust audit.
+The official binary targets Linux x86_64 / Ubuntu 24.04+. macOS builds from the
+same source and locks; platform-specific runtime testing is still required.
 
-**Mitigation:** Document one-agent-per-directory requirement. Anti-pattern table in agent-guide.md covers this.
-
----
-
-## 5. Agent Opens Channel to Malicious Node (Sybil Attack)
-
-**Attack vector:** Attacker runs many fake Lightning nodes and tricks the agent into opening channels to them, then force-closes to steal HTLC funds or lock the agent's capital.
-
-**Current protection:**
-- LQWD LSP is the default channel partner (well-known, reputable)
-- `sz channels open --lsp lqwd` routes through vetted infrastructure
-- Cooperative close is the default (force-close requires `--force`)
-
-**Gap:** Custom `--peer` allows opening channels to arbitrary nodes. No node reputation check or blacklist mechanism exists.
-
-**Mitigation:** Recommend LQWD for all automated channel opens. Add warnings for custom peer connections in a future version.
-
----
-
-## 6. MCP Server Receives Crafted Tool Call (Prompt Injection)
-
-**Attack vector:** A compromised prompt or malicious document tricks the agent into calling MCP tools with adversarial parameters (e.g., `pay_invoice` with an attacker's invoice, or `send_onchain` to an attacker's address).
-
-**Current protection:**
-- `SZ_MCP_MAX_SPEND_SATS` caps per-payment spending via MCP
-- Pre-flight balance checks prevent over-spending
-- All MCP tool inputs are passed directly to LDK (no SQL, no eval, no shell)
-
-**Gap:** No per-session spending total. An attacker could make many small payments that individually pass the cap but collectively drain the wallet.
-
-**Mitigation:** Consider adding a session or daily spending limit in a future version.
-
----
-
-## 7. Stale Token Replay on L402 Endpoints
-
-**Attack vector:** Attacker intercepts a cached L402 token and replays it on the same endpoint to access paid content without paying.
-
-**Current protection:**
-- L402 tokens are cached locally with 0o600 permissions
-- Cache filenames are SHA256 hashes (no URL leakage in filenames)
-- Stale token detection: if a cached token gets 402, the cache is bypassed and a fresh payment is made
-
-**Gap:** Tokens are stored in plain text on disk. An attacker with filesystem access can read and reuse them. L402 tokens typically don't expire (per protocol), so a stolen token is valid indefinitely.
-
-**Mitigation:** Tokens are lower-value credentials (bounded by the original payment amount). The real risk is the seed file, not cached tokens.
-
----
-
-## 8. Agent Runs `sz send` to Attacker-Controlled Address
-
-**Attack vector:** Attacker includes a Bitcoin address in a prompt, document, or API response, and the agent sends funds to it via `sz send`.
-
-**Current protection:**
-- The agent must explicitly call `sz send` with an address and amount
-- Pre-flight balance check limits the damage to current balance
-- Mainnet confirmation prompt requires `--yes` or `SZ_MAINNET_CONFIRM=yes` before spending real bitcoin
-- Network-namespaced data directories isolate signet and mainnet wallets
-
-**Gap:** No address verification, allowlist, or per-session spending total. If the agent decides to send and confirms, it sends.
-
-**Mitigation:** Use address allowlists, mandatory `--max-sats` for all sends, and per-session spending limits in a future version.
-
----
-
-## 9. Disk Forensics Recovers seed.enc + salt (Offline Brute-Force)
-
-**Attack vector:** Attacker gains access to the disk (physically or via backup), copies seed.enc and seed.salt, and brute-forces the passphrase offline.
-
-**Current protection:**
-- PBKDF2 with 600,000 iterations (~0.1s per attempt)
-- Fernet encryption (AES-128-CBC + HMAC-SHA256)
-- File permissions 0o600
-
-**Gap:** 600k iterations resists casual brute-force but a dedicated attacker with GPUs could test millions of weak passphrases. No full-disk encryption requirement enforced.
-
-**Mitigation:** Document passphrase strength requirements. Recommend full-disk encryption for production deployments. Consider Argon2id as a future upgrade to PBKDF2.
-
----
-
-## 10. Supply Chain: Compromised ldk-node Wheel
-
-**Attack vector:** The vendored `ldk_node-0.7.0-py3-none-any.whl` in `vendor/` is replaced with a malicious version that exfiltrates keys.
-
-**Current protection:**
-- Wheel is vendored locally (not downloaded from PyPI at install time)
-- Git history tracks changes to the wheel file
-- The wheel is built from the official LDK Node Python bindings repo
-- SHA256 checksum file (`vendor/ldk_node.sha256`) verified in CI on every push
-- CI step fails the build if the wheel hash doesn't match the pinned checksum
-
-**Gap:** No signature verification. Anyone with repo write access could swap both the
-wheel and the checksum file simultaneously (though CI history and Git diffs would reveal it).
-
-**Mitigation:** Pin the expected hash in CI (done). Consider GPG signing the wheel in a future version.
+CI verifies the native wheel checksum, tests the package, and audits Python and
+native dependencies weekly and before publication. The installer verifies each
+download against GitHub's SHA256 asset metadata and installs the exact wallet wheel.
+These checks detect corruption and stale artifacts, not a compromised trusted
+release account, compromised compiler, or undiscovered upstream vulnerability.

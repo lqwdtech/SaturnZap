@@ -34,7 +34,16 @@ jobs:
         run: uv python install 3.12
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --locked
+
+      - name: Verify release dependencies
+        run: |
+          (cd vendor && sha256sum -c ldk_node.sha256)
+          uv run ruff check src/ tests/
+          uv run pip-audit --progress-spinner off
+          cargo install cargo-audit --locked
+          cargo audit --file vendor/ldk-node.Cargo.lock
+          cargo audit --file vendor/uniffi-bindgen.Cargo.lock
 
       - name: Test
         run: uv run pytest tests/ -v -m "not live and not mainnet"
@@ -51,15 +60,17 @@ jobs:
       - name: Publish to PyPI
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'pypi')
         uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          skip-existing: true
 
       - name: Upload ldk-node wheel to GitHub Release
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            vendor/ldk_node-0.7.0-py3-none-any.whl
+            vendor/ldk_node-0.7.0.post1-py3-none-linux_x86_64.whl
+            vendor/build_ldk.py
+            vendor/ldk-node.Cargo.lock
+            vendor/uniffi-bindgen.Cargo.lock
+            vendor/ldk_node.sha256
             dist/*.whl
             dist/*.tar.gz
 

@@ -24,15 +24,18 @@ async def _lifespan(server: FastMCP):  # noqa: ARG001
     from saturnzap import keystore, node
     from saturnzap.ipc import daemon_is_running
 
-    if daemon_is_running():
-        # Daemon owns the node — MCP becomes a thin client via IPC.
-        node._ipc_mode = True
-    elif keystore.is_initialized():
-        passphrase = keystore.get_passphrase()
-        mnemonic = keystore.load_mnemonic(passphrase)
-        node.start(mnemonic)
-    yield
-    node.stop()
+    initial_node = node.get_node()
+    try:
+        if daemon_is_running():
+            node._ipc_mode = True
+        elif keystore.is_initialized():
+            passphrase = keystore.get_passphrase()
+            mnemonic = keystore.load_mnemonic(passphrase)
+            node.start(mnemonic)
+        yield
+    finally:
+        if initial_node is None and node.get_node() is not None:
+            node._stop_local()
 
 
 mcp = FastMCP("saturnzap", lifespan=_lifespan)
@@ -53,7 +56,20 @@ def _tool(*args, **kwargs):
         @functools.wraps(fn)
         def safe(*a, **kw):
             try:
-                return fn(*a, **kw)
+                from saturnzap import output, spending
+
+                allowed = os.environ.get("SZ_MCP_ALLOWED_TOOLS")
+                if allowed is not None and fn.__name__ not in {
+                    name.strip() for name in allowed.split(",")
+                }:
+                    output.error(
+                        "TOOL_DISABLED", "This tool is disabled by the operator.",
+                    )
+                with spending.request_scope({
+                    "max_sats": os.environ.get("SZ_MCP_MAX_SPEND_SATS", "1000"),
+                    "daily_sats": os.environ.get("SZ_MCP_DAILY_SPEND_SATS", "10000"),
+                }):
+                    return fn(*a, **kw)
             except CommandError as exc:
                 return {
                     "status": "error",
@@ -105,16 +121,32 @@ def init_wallet() -> dict[str, Any]:
 
     mnemonic = keystore.generate_mnemonic()
     passphrase = keystore.get_passphrase(confirm=True)
+    backup_path = _backup_mnemonic(mnemonic)
     path = keystore.save_encrypted(mnemonic, passphrase)
     n = node.start(mnemonic)
 
     return {
         "status": "ok",
-        "mnemonic": mnemonic,
+        "backup_path": backup_path,
         "pubkey": n.node_id(),
         "seed_path": str(path),
-        "message": "Wallet initialized. WRITE DOWN YOUR MNEMONIC AND STORE IT SAFELY.",
+        "message": "Wallet initialized. Keep the private mnemonic backup safe.",
     }
+
+
+def _backup_mnemonic(mnemonic: str) -> str:
+    from pathlib import Path
+
+    from saturnzap import backup, output
+
+    destination = os.environ.get("SZ_MCP_MNEMONIC_BACKUP")
+    if not destination:
+        output.error(
+            "BACKUP_REQUIRED",
+            "Initialize through the CLI with a private backup, or set "
+            "SZ_MCP_MNEMONIC_BACKUP to a new operator-controlled file path.",
+        )
+    return str(backup.write_backup_file(Path(destination), (mnemonic + "\n").encode()))
 
 
 @_tool()
@@ -137,18 +169,18 @@ def setup_wallet(
     steps: list[dict] = []
 
     if keystore.is_initialized():
-        passphrase = keystore.get_passphrase()
-        mnemonic = keystore.load_mnemonic(passphrase)
-        n = node.start(mnemonic)
+        pubkey = node.get_status()["pubkey"]
         steps.append({"step": "init", "skipped": True, "reason": "already initialized"})
     else:
         mnemonic = keystore.generate_mnemonic()
         passphrase = keystore.get_passphrase(confirm=True)
+        backup_path = _backup_mnemonic(mnemonic)
         path = keystore.save_encrypted(mnemonic, passphrase)
         n = node.start(mnemonic)
+        pubkey = n.node_id()
         steps.append({
             "step": "init", "skipped": False,
-            "mnemonic": mnemonic, "seed_path": str(path),
+            "backup_path": backup_path, "seed_path": str(path),
         })
 
     from saturnzap.config import get_network
@@ -174,7 +206,7 @@ def setup_wallet(
 
     return {
         "status": "ok",
-        "pubkey": n.node_id(),
+        "pubkey": pubkey,
         "steps": steps,
         "message": "Setup complete." if auto else
                    f"Setup complete. Fund wallet at: {addr}",
@@ -239,16 +271,22 @@ def get_balance() -> dict[str, Any]:
 
 
 @_tool()
-def send_onchain(address: str, amount_sats: int | None = None) -> dict[str, Any]:
+def send_onchain(
+    address: str, amount_sats: int | None = None, sweep: bool = False,
+) -> dict[str, Any]:
     """Send sats on-chain to an address.
 
     Args:
         address: Destination on-chain address.
-        amount_sats: Amount in satoshis. If omitted, sends all funds.
+        amount_sats: Amount in satoshis. Required unless sweep is explicitly enabled.
+        sweep: Requires SZ_MCP_ALLOW_SWEEP=1 as well as on-chain policy permission.
     """
     from saturnzap import node
 
-    txid = node.send_onchain(address, amount_sats)
+    if sweep and os.environ.get("SZ_MCP_ALLOW_SWEEP") != "1":
+        from saturnzap import output
+        output.error("SPENDING_DISABLED", "MCP sweeps require operator permission.")
+    txid = node.send_onchain(address, amount_sats, sweep=sweep)
     return {
         "status": "ok",
         "txid": txid,
@@ -406,9 +444,9 @@ def pay_invoice(invoice: str, max_sats: int | None = None) -> dict[str, Any]:
         invoice: The BOLT11 invoice string.
         max_sats: Optional spending cap in sats. Rejects if invoice exceeds this.
     """
-    from saturnzap import payments
+    from saturnzap import payments, spending
 
-    return payments.pay_invoice(invoice, max_sats)
+    return payments.pay_invoice(invoice, spending.effective_cap(max_sats))
 
 
 @_tool()
@@ -460,14 +498,9 @@ def l402_fetch(
     """
     import json as _json
 
-    from saturnzap import l402
+    from saturnzap import l402, spending
 
-    # Server-level spending cap from env is a hard ceiling — a client-supplied
-    # max_sats can only tighten it, never raise it.
-    env_cap = os.environ.get("SZ_MCP_MAX_SPEND_SATS")
-    if env_cap:
-        server_cap = int(env_cap)
-        max_sats = server_cap if max_sats is None else min(max_sats, server_cap)
+    max_sats = spending.effective_cap(max_sats)
 
     result = l402.fetch(url, method=method, body=body, max_sats=max_sats)
 

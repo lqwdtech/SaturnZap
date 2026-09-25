@@ -14,6 +14,56 @@ from saturnzap.cli import app
 runner = CliRunner()
 
 
+def test_trusted_list_honors_fleet_opt_out(monkeypatch):
+    monkeypatch.setenv("SZ_TRUST_LQWD", "0")
+    result = runner.invoke(app, ["--network", "bitcoin", "peers", "trusted-list"])
+    assert result.exit_code == 0
+    assert json.loads(result.output)["lqwd_fleet"] == []
+
+
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_installer_verifies_release_asset_digests(tmp_path, monkeypatch, corrupt):
+    import hashlib
+    import io
+    import runpy
+    from pathlib import Path
+
+    source = (Path(__file__).parents[1] / "install.sh").read_text()
+    script = tmp_path / "installer.py"
+    script.write_text(source.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0])
+    body = b"verified-test-asset"
+    assets = []
+    for name in (
+        "saturnzap-1.4.0-py3-none-any.whl",
+        "ldk_node-0.7.0.post1-py3-none-linux_x86_64.whl",
+    ):
+        assets.append({
+            "name": name, "size": len(body),
+            "digest": "sha256:" + hashlib.sha256(body).hexdigest(),
+            "browser_download_url": "https://github.com/" + name,
+        })
+
+    def open_url(url, **kwargs):
+        if "/releases/" in url:
+            metadata = {"tag_name": "v1.4.0", "assets": assets}
+            return io.BytesIO(json.dumps(metadata).encode())
+        return io.BytesIO(b"x" * len(body) if corrupt else body)
+
+    monkeypatch.setenv("WORKDIR", str(tmp_path))
+    monkeypatch.setenv("SZ_VERSION", "")
+    with (
+        patch("urllib.request.urlopen", side_effect=open_url),
+        patch("platform.system", return_value="Linux"),
+        patch("platform.machine", return_value="x86_64"),
+    ):
+        if corrupt:
+            with pytest.raises(SystemExit, match="Digest mismatch"):
+                runpy.run_path(str(script))
+        else:
+            runpy.run_path(str(script))
+            assert (tmp_path / "wallet-name").exists()
+
+
 @pytest.fixture(autouse=True)
 def _clean_data_dir(tmp_path, monkeypatch):
     """Point data dir to a temp directory so no seed/node exists."""

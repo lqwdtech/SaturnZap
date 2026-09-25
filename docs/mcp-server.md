@@ -102,7 +102,11 @@ serve()  # blocks, communicates over stdio
 | Variable | Purpose | Default |
 |---|---|---|
 | `SZ_PASSPHRASE` | **Required.** Decrypts the seed file. | — |
-| `SZ_MCP_MAX_SPEND_SATS` | Global per-request spending cap for `l402_fetch`. | No limit |
+| `SZ_MCP_MAX_SPEND_SATS` | Hard per-request amount-plus-fee ceiling across spending tools. | `1000` sats |
+| `SZ_MCP_DAILY_SPEND_SATS` | Persistent rolling 24-hour ceiling. | `10000` sats |
+| `SZ_MCP_ALLOWED_TOOLS` | Optional comma-separated tool allowlist; empty denies all. | All tools |
+| `SZ_MCP_MNEMONIC_BACKUP` | New private backup path, configured by the operator. | Required for new wallets |
+| `SZ_MCP_ALLOW_SWEEP` | Allow explicit `sweep=true`; does not bypass budgets. | Disabled |
 | `SZ_PRETTY` | Set to `1` for pretty-printed JSON (rarely needed for MCP). | `0` |
 | `SZ_REGION` | Force a specific LQWD region (e.g. `JP`, `CA`). | `AI` on mainnet (LQWD-AI-Grid, LSPS1/LSPS2 JIT); use `NEAREST` for timezone-based fallback |
 
@@ -115,7 +119,7 @@ serve()  # blocks, communicates over stdio
 | Tool | Description |
 |---|---|
 | `is_initialized` | Check if the wallet has been initialized. |
-| `init_wallet` | Generate a new BIP39 seed and start the node. Call once only. |
+| `init_wallet` | Generate a seed, write the operator-configured private backup, and start the node. Returns `backup_path`, never the mnemonic. |
 | `setup_wallet` | Idempotent setup: init (if needed), open firewall, detect host. |
 | `get_status` | Node pubkey, sync state, block height, timestamps. |
 | `get_connect_info` | Connection URI (`pubkey@host:port`) for sharing with other wallets. |
@@ -127,7 +131,7 @@ serve()  # blocks, communicates over stdio
 |---|---|
 | `new_onchain_address` | Generate a new on-chain receive address. |
 | `get_balance` | On-chain + Lightning balances with per-channel breakdown. |
-| `send_onchain` | Send on-chain funds to an address. `amount_sats=None` sweeps the wallet. |
+| `send_onchain` | Send an explicit amount. Sweeps require `sweep=true` and operator permission. Bounded policies require on-chain opt-in. |
 
 ### Peers
 
@@ -181,15 +185,19 @@ serve()  # blocks, communicates over stdio
 
 ### Per-request caps
 
-The `pay_invoice` and `l402_fetch` tools accept a `max_sats` parameter. If the invoice
-amount exceeds this cap, the payment is rejected.
+The `pay_invoice` and `l402_fetch` tools accept `max_sats` to tighten the operator's
+ceiling. Amount and routing fees must fit within it. Keysend and other spending
+tools also enforce the shared policy, including when forwarded to a daemon.
 
 ### Global cap
 
-Set `SZ_MCP_MAX_SPEND_SATS` to enforce a maximum on all `l402_fetch` calls. This is
-a hard ceiling: a `max_sats` parameter supplied by the client can only tighten the
-limit, never raise it. The agent cannot overspend on any single L402 request even
-if it passes a larger `max_sats` explicitly.
+MCP defaults to 1,000 sats per request and 10,000 sats per rolling 24 hours.
+`SZ_MCP_MAX_SPEND_SATS` and `SZ_MCP_DAILY_SPEND_SATS` change these operator limits.
+Wallet-wide `SZ_MAX_SPEND_SATS` and `SZ_DAILY_SPEND_SATS` can only tighten them.
+Reservations survive restarts and ambiguous outcomes remain charged. On-chain
+and channel operations require explicit operator permission under bounded policy.
+See [Spending Policy](configuration.md#spending-policy) for fee accounting,
+reconciliation, and conservative on-chain exposure rules.
 
 ```json
 {
@@ -212,9 +220,13 @@ if it passes a larger `max_sats` explicitly.
 
 - **Local only** — stdio transport, no network listener, no open ports.
 - **Non-custodial** — keys never leave the machine.
-- **Passphrase in env** — the seed passphrase is passed via `SZ_PASSPHRASE`, never
-  through MCP tool parameters. The `init_wallet` tool returns the mnemonic once; it is
-  never exposed again after initialization.
+- **Secrets outside tool responses** - the passphrase comes from `SZ_PASSPHRASE`.
+  New wallets require `SZ_MCP_MNEMONIC_BACKUP`, a new private path outside wallet
+  state with an existing parent directory. Initialization returns only its path.
+  Pre-initializing with CLI `--backup-to ... --no-mnemonic-stdout` also works.
+- **Daemon ownership** - ending an MCP session does not stop an existing daemon.
+  An explicit `stop_node` request still does; exclude it from agent tool allowlists
+  when it is not needed.
 - **No shell access** — the MCP server only exposes defined tool functions. There is no
   `exec` or arbitrary command execution.
 

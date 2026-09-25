@@ -7,12 +7,12 @@
     "url": "https://github.com/lqwdtech/SaturnZap",
     "source": "github"
   },
-  "version": "1.3.2",
+  "version": "1.4.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "saturnzap",
-      "version": "1.3.2",
+      "version": "1.4.0",
       "transport": {
         "type": "stdio"
       },
@@ -26,7 +26,7 @@
         },
         {
           "name": "SZ_MCP_MAX_SPEND_SATS",
-          "description": "Optional per-request spend cap for MCP L402 operations.",
+          "description": "Hard per-request MCP amount-plus-fee ceiling; default 1000 sats.",
           "isRequired": false,
           "format": "string",
           "isSecret": false

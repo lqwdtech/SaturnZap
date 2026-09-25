@@ -75,6 +75,59 @@ def test_cache_key_deterministic():
     assert l402._cache_key("https://a.com") != l402._cache_key("https://b.com")
 
 
+@pytest.mark.parametrize("target", ["https://other.example/paid", "http://entry.example/"])
+def test_cross_origin_redirect_stops_before_payment(target):
+    from saturnzap.output import CommandError
+
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(302, headers={"Location": target})
+
+    real_client = httpx.Client
+    with (
+        patch("saturnzap.payments.pay_invoice") as pay,
+        patch("saturnzap.node._use_ipc", return_value=False),
+        patch("httpx.Client", side_effect=lambda **kwargs: real_client(
+            transport=httpx.MockTransport(handler), **kwargs,
+        )),
+        pytest.raises(CommandError) as caught,
+    ):
+        l402.fetch("https://entry.example/")
+    assert caught.value.error_code == "UNSAFE_REDIRECT"
+    assert len(requests) == 1
+    pay.assert_not_called()
+
+
+def test_same_origin_payment_retries_final_path():
+    requests = []
+
+    def handler(request):
+        requests.append((request.url.path, request.headers.get("Authorization")))
+        if request.url.path == "/entry":
+            return httpx.Response(302, headers={"Location": "/paid"})
+        if request.headers.get("Authorization"):
+            return httpx.Response(200, text="paid")
+        return httpx.Response(402, headers={
+            "WWW-Authenticate": 'LSAT macaroon="mac", invoice="invoice"',
+        })
+
+    real_client = httpx.Client
+    with (
+        patch("saturnzap.payments.pay_invoice", return_value={"preimage": "proof"}),
+        patch("saturnzap.node._use_ipc", return_value=False),
+        patch("httpx.Client", side_effect=lambda **kwargs: real_client(
+            transport=httpx.MockTransport(handler), **kwargs,
+        )),
+    ):
+        result = l402.fetch("https://entry.example/entry")
+    assert result.http_status == 200
+    assert requests == [("/entry", None), ("/paid", None), ("/paid", "LSAT mac:proof")]
+    assert l402._load_cached_token("https://entry.example/entry") is None
+    assert l402._load_cached_token("https://entry.example/paid") == "LSAT mac:proof"
+
+
 # ── Fetch flow tests (mocked HTTP) ──────────────────────────────
 
 
@@ -409,6 +462,8 @@ def test_stale_token_401_evicted_from_cache(tmp_path, monkeypatch):
 
 def test_token_not_cached_without_preimage():
     """A payment with no preimage must not poison the token cache."""
+    from saturnzap.output import CommandError
+
     challenge_header = 'LSAT macaroon="mac_np", invoice="lntbs100n1ptest"'
 
     resp_402 = httpx.Response(
@@ -416,11 +471,6 @@ def test_token_not_cached_without_preimage():
         headers={"www-authenticate": challenge_header},
         request=httpx.Request("GET", "https://api.nopre.com"),
     )
-    resp_200 = httpx.Response(
-        200, text='{"ok": true}',
-        request=httpx.Request("GET", "https://api.nopre.com"),
-    )
-
     mock_pay = {
         "payment_id": "payid_np",
         "payment_hash": "hash_np",
@@ -430,15 +480,18 @@ def test_token_not_cached_without_preimage():
 
     with (
         patch("httpx.Client") as mock_client,
-        patch("saturnzap.payments.pay_invoice", return_value=mock_pay),
+        patch("saturnzap.payments.pay_invoice", return_value=mock_pay) as pay,
         patch("saturnzap.l402._save_token") as mock_save,
     ):
         instance = mock_client.return_value.__enter__.return_value
-        instance.request.side_effect = [resp_402, resp_200]
+        instance.request.return_value = resp_402
 
-        result = l402.fetch("https://api.nopre.com")
+        for _ in range(2):
+            with pytest.raises(CommandError) as caught:
+                l402.fetch("https://api.nopre.com")
+            assert caught.value.error_code == "PAYMENT_UNRESOLVED"
 
-    assert result.http_status == 200
+    pay.assert_called_once()
     mock_save.assert_not_called()
 
 

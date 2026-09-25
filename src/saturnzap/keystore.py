@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import getpass
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -47,25 +48,74 @@ def generate_mnemonic() -> str:
     return generate_entropy_mnemonic(None)
 
 
-def _atomic_write_private(path: Path, data: bytes) -> None:
-    """Write *data* to *path* atomically with 0o600 permissions.
+def _atomic_write_private(
+    path: Path, data: bytes, *, overwrite: bool = True,
+) -> None:
+    """Publish a complete private file without following directory symlinks."""
+    import os
+    import secrets
 
-    Writes to a temp file (owner-only from creation), fsyncs, then renames
-    into place so a crash can never leave a partial or world-readable file.
-    """
+    path = Path(os.path.abspath(path))
+    parent_fd = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for component in path.parent.parts[1:]:
+            next_fd = os.open(
+                component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                dir_fd=parent_fd,
+            )
+            os.close(parent_fd)
+            parent_fd = next_fd
+        temporary = f".{path.name}.{secrets.token_hex(16)}.tmp"
+        file_fd = os.open(
+            temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600, dir_fd=parent_fd,
+        )
+        try:
+            with os.fdopen(file_fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            if overwrite:
+                os.replace(
+                    temporary, path.name,
+                    src_dir_fd=parent_fd, dst_dir_fd=parent_fd,
+                )
+            else:
+                os.link(
+                    temporary, path.name, src_dir_fd=parent_fd,
+                    dst_dir_fd=parent_fd, follow_symlinks=False,
+                )
+            os.fsync(parent_fd)
+        finally:
+            with suppress(FileNotFoundError):
+                os.unlink(temporary, dir_fd=parent_fd)
+    finally:
+        os.close(parent_fd)
+
+
+@contextmanager
+def seed_lock():
+    """Serialize initialization and restoration against the same wallet."""
+    import fcntl
     import os
 
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    descriptor = os.open(
+        data_dir() / ".seed.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600,
+    )
     try:
-        os.write(fd, data)
-        os.fsync(fd)
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
     finally:
-        os.close(fd)
-    os.replace(tmp, path)
+        os.close(descriptor)
 
 
 def save_encrypted(mnemonic: str, passphrase: str) -> Path:
+    """Encrypt and create a seed under the wallet initialization lock."""
+    with seed_lock():
+        return _save_encrypted_locked(mnemonic, passphrase)
+
+
+def _save_encrypted_locked(mnemonic: str, passphrase: str) -> Path:
     """Encrypt *mnemonic* with *passphrase* and write to disk.
 
     Returns the path to the encrypted seed file.
@@ -95,26 +145,14 @@ def save_encrypted(mnemonic: str, passphrase: str) -> Path:
     sp = seed_path()
     slp = salt_path()
 
-    # Exclusive lock closes the is_initialized() TOCTOU race: two concurrent
-    # init/restore processes could otherwise both pass the caller's check and
-    # overwrite each other's seed.
-    import fcntl
-
-    lock_fd = os.open(data_dir() / ".seed.lock", os.O_WRONLY | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        if sp.exists():
-            from saturnzap import output
-            output.error(
-                "ALREADY_INITIALIZED",
-                "A seed already exists at this path. Refusing to overwrite it.",
-            )
-        # Salt first: the seed file is the initialization marker, so a crash
-        # here leaves a harmless orphan salt — never a seed without its salt.
-        _atomic_write_private(slp, salt)
-        _atomic_write_private(sp, encrypted)
-    finally:
-        os.close(lock_fd)
+    if sp.exists() or sp.is_symlink():
+        from saturnzap import output
+        output.error(
+            "ALREADY_INITIALIZED",
+            "A seed already exists at this path. Refusing to overwrite it.",
+        )
+    _atomic_write_private(slp, salt)
+    _atomic_write_private(sp, encrypted, overwrite=False)
     return sp
 
 

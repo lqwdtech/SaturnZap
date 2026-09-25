@@ -224,13 +224,25 @@ def pay_invoice(
                 f"is {available} sats.",
             )
 
-    payment_id = node.bolt11_payment().send(invoice, None)
+    from saturnzap import spending
+
+    if invoice_amount_msat is None:
+        output.error(
+            "INVALID_INVOICE", "A fixed invoice amount is required for payment.",
+        )
+    spending.reconcile(node)
+    reservation = spending.reserve(-(-invoice_amount_msat // 1000), max_sats=max_sats)
+    payment_id = node.bolt11_payment().send(
+        invoice, spending.route_parameters(reservation),
+    )
+    reservation.bind_payment(payment_id)
     preimage = _extract_preimage(node, payment_id)
     result = {
         "payment_id": str(payment_id),
         "payment_hash": invoice.payment_hash(),
         "amount_msat": invoice_amount_msat,
         "preimage": preimage,
+        "spend_reservation_id": reservation.identifier,
     }
 
     # Wait for terminal status so we don't return ok for a payment that
@@ -239,6 +251,7 @@ def pay_invoice(
         terminal = _wait_for_payment_terminal(node, payment_id, wait_timeout)
         result["payment_status"] = terminal["status"]
         if terminal["status"] == "failed":
+            reservation.settle(0)
             from saturnzap.output import CommandError
             reason = terminal.get("failure_reason") or "unknown"
             raise CommandError(
@@ -250,6 +263,13 @@ def pay_invoice(
 
     # Routing fee (known once the payment settles; None while pending)
     result["fee_msat"] = _lookup_fee_msat(node, payment_id)
+    if result.get("payment_status") == "succeeded":
+        if result["preimage"] is None:
+            result["preimage"] = _extract_preimage(node, payment_id)
+        fee = result["fee_msat"]
+        reservation.settle(
+            -(-(invoice_amount_msat + fee) // 1000) if fee is not None else None,
+        )
 
     # Post-payment capacity warnings
     from saturnzap import liquidity
@@ -300,11 +320,19 @@ def keysend(
         )
 
     amount_msat = amount_sats * 1000
-    payment_id = node.spontaneous_payment().send(amount_msat, pubkey, None)
+    from saturnzap import spending
+
+    spending.reconcile(node)
+    reservation = spending.reserve(amount_sats)
+    payment_id = node.spontaneous_payment().send(
+        amount_msat, pubkey, spending.route_parameters(reservation),
+    )
+    reservation.bind_payment(payment_id)
     result = {
         "payment_id": str(payment_id),
         "pubkey": pubkey,
         "amount_sats": amount_sats,
+        "spend_reservation_id": reservation.identifier,
     }
 
     # Wait for terminal status — keysend without this returned ok for
@@ -313,6 +341,7 @@ def keysend(
         terminal = _wait_for_payment_terminal(node, payment_id, wait_timeout)
         result["payment_status"] = terminal["status"]
         if terminal["status"] == "failed":
+            reservation.settle(0)
             from saturnzap.output import CommandError
             reason = terminal.get("failure_reason") or "unknown"
             raise CommandError(
@@ -321,6 +350,10 @@ def keysend(
             )
         if terminal["status"] == "pending":
             result["message"] = terminal["message"]
+
+    if result.get("payment_status") == "succeeded":
+        fee = _lookup_fee_msat(node, payment_id)
+        reservation.settle(amount_sats + -(-fee // 1000) if fee is not None else None)
 
     # Post-payment capacity warnings
     from saturnzap import liquidity

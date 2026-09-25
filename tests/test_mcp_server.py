@@ -7,6 +7,22 @@ import pytest
 from saturnzap import mcp_server
 
 
+def test_setup_reuses_daemon_without_decrypting_seed():
+    from unittest.mock import patch
+
+    with (
+        patch("saturnzap.keystore.is_initialized", return_value=True),
+        patch("saturnzap.keystore.load_mnemonic") as decrypt,
+        patch("saturnzap.node.start") as start,
+        patch("saturnzap.node.get_status", return_value={"pubkey": "daemon"}),
+        patch("saturnzap.node.new_onchain_address", return_value="address"),
+    ):
+        result = mcp_server.setup_wallet(auto=False)
+    assert result["pubkey"] == "daemon"
+    decrypt.assert_not_called()
+    start.assert_not_called()
+
+
 @pytest.fixture(autouse=True)
 def _clean_data_dir(tmp_path, monkeypatch):
     """Point data dir to a temp directory so no seed/node state leaks."""
@@ -27,6 +43,37 @@ def test_mcp_server_is_fastmcp():
 
 def test_server_name():
     assert mcp_server.mcp.name == "saturnzap"
+
+
+@pytest.mark.parametrize("daemon", [False, True])
+@pytest.mark.parametrize("exceptional", [False, True])
+def test_lifespan_preserves_shared_daemon(monkeypatch, daemon, exceptional):
+    import asyncio
+    from unittest.mock import MagicMock, patch
+
+    from saturnzap import node
+
+    local = MagicMock()
+
+    async def exercise():
+        with (
+            patch("saturnzap.ipc.daemon_is_running", return_value=daemon),
+            patch("saturnzap.keystore.is_initialized", return_value=False),
+            patch("saturnzap.node._ipc") as ipc,
+        ):
+            try:
+                async with mcp_server._lifespan(mcp_server.mcp):
+                    if not daemon:
+                        monkeypatch.setattr(node, "_node", local)
+                    if exceptional:
+                        raise RuntimeError("test cleanup")
+            except RuntimeError:
+                pass
+            ipc.assert_not_called()
+
+    asyncio.run(exercise())
+    assert local.stop.call_count == (0 if daemon else 1)
+    assert node.get_node() is None
 
 
 # ---------------------------------------------------------------------------

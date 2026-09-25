@@ -35,10 +35,10 @@ sz connect-info --check          # Share the URI with peers/LSPs
 
 ```bash
 uv tool install saturnzap \
-  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.3.2
+  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.0
 ```
 
-The `--find-links` flag is required because `ldk-node==0.7.0` is not yet on PyPI;
+The `--find-links` flag is required because `ldk-node==0.7.0.post1` is not yet on PyPI;
 the SaturnZap GitHub Release ships the vendored wheel.
 </details>
 
@@ -436,7 +436,12 @@ sz-mcp                           # Same as sz mcp
 
 The MCP server exposes 25 tools covering node lifecycle, wallet, peers, channels,
 payments, L402 fetch, and liquidity management. Set `SZ_MCP_MAX_SPEND_SATS` to
-enforce a global per-request spending cap on L402 payments.
+adjust its default 1,000-sat per-request ceiling; `SZ_MCP_DAILY_SPEND_SATS`
+adjusts the persistent 10,000-sat rolling daily ceiling. Caps include routing fees
+and follow requests through the daemon. New MCP wallets require a private
+operator-configured mnemonic backup, and sweeps require explicit permission.
+See [spending policy](docs/configuration.md#spending-policy) and the
+[1.4.0 upgrade guide](docs/getting-started.md#upgrading-to-140).
 
 ---
 
@@ -578,7 +583,7 @@ enforce a global per-request spending cap on L402 payments.
 │           └── json-contracts.md  # Full JSON output reference
 │
 ├── vendor/
-│   └── ldk_node-0.7.0-py3-none-any.whl  # LDK Node Python bindings (Linux x86_64)
+│   └── ldk_node-0.7.0.post1-py3-none-linux_x86_64.whl  # LDK Node Python bindings (Linux x86_64)
 │
 ├── security/
 │   ├── security_scan.py
@@ -633,10 +638,10 @@ sz --help
 curl -LsSf https://raw.githubusercontent.com/lqwdtech/SaturnZap/main/install.sh | sh
 
 # Manual path: ldk-node is not yet on PyPI — use --find-links to pull it from GitHub Releases
-pip install saturnzap --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.3.2
+pip install saturnzap --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.0
 
 # Or with uv
-uv pip install saturnzap --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.3.2
+uv pip install saturnzap --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.0
 ```
 
 ---

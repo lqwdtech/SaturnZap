@@ -45,15 +45,15 @@ def test_generate_unit_does_not_embed_passphrase(monkeypatch):
 
 def test_render_env_file_includes_passphrase():
     content = service._render_env_file("secret123")
-    assert "SZ_PASSPHRASE=secret123" in content
+    assert 'SZ_PASSPHRASE="secret123"' in content
 
 
 def test_render_env_file_includes_extra_env(monkeypatch):
     monkeypatch.setenv("SZ_REGION", "CA")
     monkeypatch.setenv("SZ_ESPLORA_URL", "https://esplora.test")
     content = service._render_env_file("pw")
-    assert "SZ_REGION=CA" in content
-    assert "SZ_ESPLORA_URL=https://esplora.test" in content
+    assert 'SZ_REGION="CA"' in content
+    assert 'SZ_ESPLORA_URL="https://esplora.test"' in content
 
 
 def test_generate_unit_is_valid_ini():
@@ -68,6 +68,29 @@ def test_generate_unit_sets_user(monkeypatch):
     monkeypatch.setenv("USER", "testuser")
     content = service.generate_unit()
     assert "User=testuser" in content
+
+
+def test_service_sandbox_and_network(monkeypatch):
+    monkeypatch.setenv("SZ_NETWORK", "signet")
+    content = service.generate_unit()
+    assert "--network signet start" in content
+    for directive in (
+        "UMask=0077", "NoNewPrivileges=yes", "ProtectSystem=strict",
+        "ProtectHome=read-only", "CapabilityBoundingSet=", "ReadWritePaths=",
+    ):
+        assert directive in content
+
+
+def test_service_env_quotes_and_rejects_newline():
+    expected = 'SZ_PASSPHRASE="space \\" quote"'
+    assert expected in service._render_env_file('space " quote')
+    with pytest.raises(SystemExit):
+        service._render_env_file("first\nINJECTED=yes")
+
+
+def test_service_preserves_empty_tool_allowlist(monkeypatch):
+    monkeypatch.setenv("SZ_MCP_ALLOWED_TOOLS", "")
+    assert 'SZ_MCP_ALLOWED_TOOLS=""' in service._render_env_file("test")
 
 
 # ── install ──────────────────────────────────────────────────────
@@ -117,7 +140,7 @@ def test_install_writes_env_file_with_0600(monkeypatch, tmp_path):
     assert mock_env_path.exists()
     assert oct(mock_env_path.stat().st_mode)[-3:] == "600"
     # Env file contains the passphrase
-    assert "SZ_PASSPHRASE=secret" in mock_env_path.read_text()
+    assert 'SZ_PASSPHRASE="secret"' in mock_env_path.read_text()
     # Unit file does NOT contain the passphrase
     assert "secret" not in mock_unit_path.read_text()
 

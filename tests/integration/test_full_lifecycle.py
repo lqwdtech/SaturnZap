@@ -84,6 +84,9 @@ def test_setup_then_backup_then_restore(tmp_path, monkeypatch, mock_node):
     backup_data = json.loads(result.output)
     assert backup_data["status"] == "ok"
 
+    result = runner.invoke(app, ["stop"])
+    assert result.exit_code == 0
+
     # Delete seed
     from saturnzap import keystore
     keystore.seed_path().unlink()

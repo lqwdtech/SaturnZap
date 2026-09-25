@@ -12,6 +12,39 @@ _No changes yet._
 
 ---
 
+## [1.4.0] - 2026-09-25
+
+Security and deployment update, including the previously unreleased June/August
+mainnet gates, atomic seed storage, and hard MCP limits.
+
+- MCP defaults to 1,000 sats per request and 10,000 sats per rolling 24 hours.
+    Persistent reservations include routing fees, survive restarts, and propagate
+    through IPC without permitting clients to raise operator limits.
+- Sweeps are explicit. Bounded policies disable on-chain/channel operations
+    unless enabled by the operator; enabled operations reserve total exposure.
+- MCP initialization writes an operator-configured private mnemonic backup,
+    never returning the mnemonic. Optional tool allowlists restrict access.
+- Backup exports reject existing destinations and wallet-state paths. Restore
+    validates token names and mnemonic checksums before mutation and refuses
+    existing channel state. Seed exports are not channel-state backups.
+- L402 payments require HTTPS, reject cross-origin redirects, bind credentials
+    to the challenge URL, and prevent repayment after ambiguous outcomes.
+- MCP preserves shared daemons. Generated services restrict filesystem writes,
+    drop capabilities, preserve network/policy settings, and quote secrets safely.
+- `SZ_TRUST_LQWD=0` or `node.trust_lqwd=false` disables implicit fleet trust.
+- Python dependencies refreshed, including patched AnyIO. Native LDK 0.7 API
+    rebuilt as `0.7.0.post1` with patched Rust dependencies and pinned build locks.
+    The prebuilt native wheel targets Linux x86_64, Ubuntu 24.04+.
+- Installer verifies GitHub asset digests and upgrades the exact release wheel.
+    CI audits Python and native locks weekly and before publication.
+
+Review [spending policy](docs/configuration.md#spending-policy) and
+[recovery](docs/security-scenarios.md#backup-and-recovery) before upgrading.
+Never replace channel state with an older snapshot. Restart existing services
+after updating the environment referenced by their `ExecStart`.
+
+---
+
 ## [1.3.2] — 2026-05-21
 
 Maintenance + distribution release. Rolls up the announce-by-default routing-node feature that was queued in `[Unreleased]`, ships macOS install hardening, and lands CI infrastructure for automated PyPI + MCP Registry publishing on tag push. No breaking changes; no API changes to the CLI or MCP tool surface.

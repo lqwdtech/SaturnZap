@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  schedule:
+    - cron: "17 8 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,13 +30,22 @@ jobs:
         run: cd vendor && sha256sum -c ldk_node.sha256
 
       - name: Install dependencies
-        run: uv sync
+        run: uv sync --locked
+
+      - name: Audit Python dependencies
+        run: uv run pip-audit --progress-spinner off
+
+      - name: Audit native dependency lockfiles
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit --file vendor/ldk-node.Cargo.lock
+          cargo audit --file vendor/uniffi-bindgen.Cargo.lock
 
       - name: Lint
         run: uv run ruff check src/ tests/
 
       - name: Test
-        run: uv run pytest tests/ -v
+        run: uv run pytest tests/ -v -m "not live and not mainnet"
 
       - name: Build
         run: uv build

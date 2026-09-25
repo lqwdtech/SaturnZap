@@ -16,7 +16,10 @@ from saturnzap.config import data_dir
 
 def _cache_dir() -> Path:
     p = data_dir() / "l402_tokens"
-    p.mkdir(parents=True, exist_ok=True)
+    if p.is_symlink():
+        output.error("UNSAFE_CACHE_PATH", "Token directory must not be a symlink.")
+    p.mkdir(mode=0o700, parents=True, exist_ok=True)
+    p.chmod(0o700)
     return p
 
 
@@ -29,16 +32,17 @@ def _cache_key(url: str) -> str:
 def _load_cached_token(url: str) -> str | None:
     """Return cached 'LSAT <macaroon>:<preimage>' string if available."""
     path = _cache_dir() / _cache_key(url)
-    if path.exists():
+    if path.exists() and not path.is_symlink():
         return path.read_text().strip()
     return None
 
 
 def _save_token(url: str, token: str) -> None:
     """Persist an L402 token for a URL."""
+    from saturnzap.keystore import _atomic_write_private
+
     path = _cache_dir() / _cache_key(url)
-    path.write_text(token)
-    path.chmod(0o600)
+    _atomic_write_private(path, token.encode())
 
 
 def _delete_token(url: str) -> None:
@@ -149,25 +153,58 @@ def fetch(
         return FetchResult(**result)
 
     req_headers = dict(headers or {})
+    original_url = httpx.URL(url)
+    if original_url.scheme not in ("http", "https") or original_url.userinfo:
+        output.error("INVALID_URL", "Use an HTTP(S) URL without embedded credentials.")
+
+    def guard_origin(request: httpx.Request) -> None:
+        target = request.url
+        if (target.scheme, target.host, target.port) != (
+            original_url.scheme, original_url.host, original_url.port,
+        ):
+            output.error("UNSAFE_REDIRECT", "Cross-origin redirects are not allowed.")
+        if target != original_url:
+            if request.headers.get("Authorization") == cached:
+                request.headers.pop("Authorization", None)
+            token = _load_cached_token(str(target))
+            if token and target.scheme == "https":
+                request.headers["Authorization"] = token
 
     # Check for a cached token first
-    cached = _load_cached_token(url)
+    cached = _load_cached_token(url) if original_url.scheme == "https" else None
     if cached:
         req_headers["Authorization"] = cached
 
     t0 = time.monotonic()
 
-    with httpx.Client(timeout=timeout, follow_redirects=True) as client:
+    with httpx.Client(
+        timeout=timeout, follow_redirects=True,
+        event_hooks={"request": [guard_origin]},
+    ) as client:
         resp = client.request(method, url, headers=req_headers, content=body)
+        payment_url = str(resp.url)
+        cached = _load_cached_token(payment_url) or cached
+        pending_path = _cache_dir() / (".payment-" + _cache_key(payment_url))
 
         # If we used a cached token and it was rejected (402 re-challenge
         # or 401/403 auth failure), evict it and retry fresh.
         if resp.status_code in (401, 402, 403) and cached:
-            _delete_token(url)
+            if pending_path.exists():
+                output.error(
+                    "PAYMENT_UNRESOLVED",
+                    "A previous payment was not accepted; "
+                    "inspect transactions before retrying.",
+                )
+            _delete_token(payment_url)
             req_headers.pop("Authorization", None)
-            resp = client.request(method, url, headers=req_headers, content=body)
+            resp = client.request(
+                resp.request.method, payment_url, headers=req_headers,
+                content=resp.request.content,
+            )
 
         if resp.status_code != 402:
+            if 200 <= resp.status_code < 300:
+                pending_path.unlink(missing_ok=True)
             elapsed = int((time.monotonic() - t0) * 1000)
             return FetchResult(
                 url=url,
@@ -186,6 +223,8 @@ def fetch(
             )
 
         challenge = parse_l402_challenge(www_auth)
+        if resp.url.scheme != "https":
+            output.error("INSECURE_PAYMENT_URL", "L402 payments require HTTPS.")
 
         # Enforce spending cap
         if max_sats is not None:
@@ -193,20 +232,50 @@ def fetch(
 
         # Pay the invoice
         from saturnzap import payments
-        pay_result = payments.pay_invoice(challenge.invoice)
+        from saturnzap.keystore import _atomic_write_private
+
+        try:
+            _atomic_write_private(
+                pending_path, challenge.invoice.encode(), overwrite=False,
+            )
+        except FileExistsError:
+            output.error(
+                "PAYMENT_UNRESOLVED",
+                "A previous payment is unresolved; "
+                "inspect transactions before retrying.",
+            )
+        try:
+            pay_result = payments.pay_invoice(challenge.invoice, max_sats=max_sats)
+        except output.CommandError as exc:
+            if exc.error_code in (
+                "PAYMENT_FAILED", "EXCEEDS_MAX_SATS", "INSUFFICIENT_FUNDS",
+                "SPENDING_CAP_EXCEEDED", "SPENDING_DISABLED", "INVALID_ARGS",
+            ):
+                pending_path.unlink(missing_ok=True)
+            raise
 
         # Build authorization header: LSAT <macaroon>:<preimage>
         preimage = pay_result.get("preimage") or ""
+        if not preimage:
+            output.error(
+                "PAYMENT_UNRESOLVED",
+                "Payment proof is unavailable; inspect transactions before retrying.",
+            )
         auth_token = f"LSAT {challenge.macaroon}:{preimage}"
         req_headers["Authorization"] = auth_token
 
         # Cache only complete tokens — a missing preimage would poison
         # the cache with an unusable credential.
         if preimage:
-            _save_token(url, auth_token)
+            _save_token(payment_url, auth_token)
 
         # Retry the original request with the token
-        resp2 = client.request(method, url, headers=req_headers, content=body)
+        resp2 = client.request(
+            resp.request.method, payment_url, headers=req_headers,
+            content=resp.request.content, follow_redirects=False,
+        )
+        if 200 <= resp2.status_code < 300:
+            pending_path.unlink(missing_ok=True)
 
         amount_msat = pay_result.get("amount_msat")
         fee_msat = pay_result.get("fee_msat")

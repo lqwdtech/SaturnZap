@@ -111,6 +111,15 @@ Functions: `ipc_call()`, `daemon_is_running()`, `build_dispatcher()`.
 BOLT11 invoice creation (fixed and variable amount), payment sending with optional
 spending caps, keysend (spontaneous payments), and transaction history with pagination.
 
+### `spending.py` - Durable Spending Policy
+
+Network-scoped SQLite reservations serialize concurrent spends and enforce
+amount-plus-fee and rolling 24-hour ceilings. Context-local MCP limits travel through
+IPC as `_spending_limits` and can only tighten daemon policy. Native route parameters
+cap Lightning fees before sending. Pending reservations reconcile from known LDK
+payment IDs; unknown outcomes stay charged. See the configuration reference for
+the conservative opt-in policy on on-chain/channel operations.
+
 ### `l402.py` — L402 HTTP Interceptor
 
 Makes HTTP requests. On HTTP 402, extracts the LSAT/L402 challenge from the
@@ -196,8 +205,9 @@ this is a lock-in — it is a shortcut for first-run setup.
 
 ### Spending Caps
 
-Both the CLI (`--max-sats`) and MCP server (`max_sats` parameter, `SZ_MCP_MAX_SPEND_SATS`
-env var) support spending caps. For autonomous agents, this is a critical safety boundary.
+CLI, MCP, and IPC share durable policy enforcement. MCP defaults are 1,000 sats per
+request and 10,000 sats per rolling 24 hours. Client limits can only tighten operator
+policy. These controls do not isolate processes sharing the wallet's OS user.
 
 ---
 

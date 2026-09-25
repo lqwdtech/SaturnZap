@@ -26,7 +26,8 @@ sz service install
 sz connect-info --check
 ```
 
-Back up the 24-word mnemonic printed by step 3. It is the only recovery path.
+Back up the 24-word mnemonic printed by step 3. It recovers on-chain keys, not
+current Lightning channel state. See [recovery](security-scenarios.md#backup-and-recovery).
 For agent hosts, run `sz init --backup-to ~/.saturnzap-mnemonic --no-mnemonic-stdout`
 before `sz setup --auto` to keep the mnemonic out of stdout.
 
@@ -34,7 +35,8 @@ before `sz setup --auto` to keep the mnemonic out of stdout.
 
 ## Prerequisites
 
-- **OS**: Linux (Ubuntu 22.04+ recommended) or macOS (Apple Silicon and Intel).
+- **OS**: Linux x86_64 (Ubuntu 24.04+ for the prebuilt native wheel) or macOS
+  (Apple Silicon and Intel; source build required).
   On macOS, the one-line installer builds the `ldk-node` Python wheel from source
   on first install (one-time, ~5–10 minutes). Rust is installed automatically
   via rustup if missing.
@@ -72,16 +74,32 @@ curl -LsSf https://raw.githubusercontent.com/lqwdtech/SaturnZap/main/install.sh 
 
 # Manual path: ldk-node is not yet on PyPI — use --find-links for the vendored wheel
 pip install saturnzap \
-  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.3.2
+  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.0
 
 # Or with uv
 uv pip install saturnzap \
-  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.3.2
+  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.0
 ```
 
 ---
 
 ## Quick Start
+
+### Upgrading to 1.4.0
+
+Rerun the installer to install the latest release. It verifies GitHub asset digests
+and replaces older tool installations. Source deployments use the new tag followed
+by `uv sync --locked`. Updating a separate uv tool does not update a checkout-based
+systemd service: check its `ExecStart`, update that environment, then reinstall and
+restart the service with the operator's passphrase available privately. Preserve
+the working Esplora configuration.
+
+Before maintenance, stop the wallet and make an owner-only snapshot of its entire
+network data directory, config, and service configuration. Never restore a stale
+channel database after the wallet resumes operating. Review the new
+[spending defaults](configuration.md#spending-policy); MCP on-chain operations
+require opt-in, and sweeps require an explicit flag. Existing backup destinations
+will not be overwritten.
 
 > **Default network:** SaturnZap defaults to **mainnet** (real bitcoin). To use
 > signet for testing, add `--network signet` before the subcommand:

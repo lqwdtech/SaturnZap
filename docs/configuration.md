@@ -91,7 +91,16 @@ Or for trusted peers specifically, use `sz peers trust <pubkey>`.
 | `SZ_REGION` | Force a specific LQWD region. On mainnet, the default is `AI` (LQWD-AI-Grid, LSPS1/LSPS2 JIT-capable). Use `NEAREST` to fall back to timezone-based selection across the 18-region geographic fleet, or a country code (e.g. `JP`, `CA`, `US`) to pin a specific region. Signet has no `AI` entry and always uses timezone selection. | `AI` (mainnet) / timezone (signet) |
 | `SZ_ALIAS` | Override the Lightning node alias. Takes precedence over `[node].alias` in `config.toml`. | Deterministic `saturnzap-<hash>` |
 | `SZ_TRUSTED_PEERS_NO_RESERVE` | Comma-separated list of pubkeys to trust for zero-reserve and 0-conf channels. Combined with `[node].trusted_peers_no_reserve` and (on mainnet) the LQWD fleet. | — |
-| `SZ_MCP_MAX_SPEND_SATS` | Global per-request spending cap for MCP `l402_fetch` tool. | No limit |
+| `SZ_MCP_MAX_SPEND_SATS` | Hard per-request MCP ceiling, including routing fees. | `1000` sats |
+| `SZ_MCP_DAILY_SPEND_SATS` | Persistent rolling 24-hour MCP ceiling. | `10000` sats |
+| `SZ_MAX_SPEND_SATS` | Wallet-wide per-request ceiling for CLI, IPC, and MCP. | Unset |
+| `SZ_DAILY_SPEND_SATS` | Wallet-wide rolling 24-hour ceiling. | Unset |
+| `SZ_MAX_ROUTING_FEE_SATS` | Native Lightning routing fee ceiling, reduced to remaining budget. | `1000` sats |
+| `SZ_ALLOW_ONCHAIN_SPENDING` | Set `1` to permit on-chain/channel operations under a bounded policy. | Disabled when bounded |
+| `SZ_MCP_ALLOW_SWEEP` | Set `1` to permit explicit MCP `sweep=true`; does not bypass limits. | Disabled |
+| `SZ_MCP_ALLOWED_TOOLS` | Comma-separated exact tool names; empty disables all tools. | All tools |
+| `SZ_MCP_MNEMONIC_BACKUP` | New operator-controlled file outside wallet state for MCP initialization. | Required for new MCP wallets |
+| `SZ_TRUST_LQWD` | Set `0` to disable implicit fleet trust; explicit trusted peers remain. | Enabled |
 | `SZ_CLI_MAX_SPEND_SATS` | Default spending cap for `sz fetch` when `--max-sats` is not supplied. | No limit |
 | `SZ_MAINNET_CONFIRM` | Set to `yes` to skip mainnet safety confirmation prompts. | — (prompts) |
 | `SZ_ALLOW_WEAK_PASSPHRASE` | Set to `1` to bypass the 12-character minimum passphrase check (testing only). | — (enforced) |
@@ -113,6 +122,47 @@ SZ_REGION=CA
 ---
 
 ## Data Directory
+
+### Spending Policy
+
+Operator configuration may also use:
+
+```toml
+[spending]
+max_payment_sats = 1000
+daily_limit_sats = 10000
+max_fee_sats = 10
+allow_onchain_spending = false
+
+[node]
+trust_lqwd = false
+```
+
+Environment settings override the corresponding TOML fields. Effective limits
+are the minimum of wallet policy, MCP policy, and caller-supplied `max_sats`.
+Limits cover amount plus routing fees; zero forbids spending. Invalid policy
+values fail closed. MCP defaults apply even when global policy is unset.
+
+Reservations live in the network's private `spending.sqlite3`. The rolling window
+counts settled payments for 24 hours from settlement, plus all pending reservations
+regardless of age. Before new Lightning sends, known payment IDs reconcile against
+LDK history: failed payments release their reservation; successful payments charge
+actual amount and fee when available. Unknown outcomes stay reserved. Do not delete
+or restore an old ledger to clear a limit; reconcile uncertainty with the operator.
+
+LDK 0.7 cannot enforce an absolute on-chain fee ceiling. Under a bounded policy,
+on-chain sends and channel opens/closes are disabled unless explicitly enabled.
+When enabled, sends/opens reserve the full spendable on-chain balance (at least
+the channel amount); closes reserve channel value plus spendable on-chain funds.
+This is deliberately conservative, not an estimate of the actual fee. A failed
+submission with uncertain effects stays pending and needs operator review.
+
+CLI sweeping requires `sz send --address <address> --all --yes`. MCP requires both
+`sweep=true` and `SZ_MCP_ALLOW_SWEEP=1`, plus any on-chain policy opt-in. Omitting
+the amount never implicitly sweeps. These controls do not isolate an agent with
+same-user shell access; use a separate OS account for untrusted agents.
+
+### Wallet Files
 
 Location (Linux): `~/.local/share/saturnzap/<network>/`
 
