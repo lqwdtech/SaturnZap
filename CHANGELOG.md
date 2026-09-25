@@ -12,6 +12,17 @@ _No changes yet._
 
 ---
 
+## [1.4.1] - 2026-09-25
+
+- Render systemd `EnvironmentFile` and `WorkingDirectory` using their single-path
+    syntax. Literal quotes in 1.4.0 caused systemd to reject generated services.
+- Add a regression test that validates the generated unit with the real
+    `systemd-analyze verify` parser. All 1.4.0 wallet protections are retained.
+- Users installing a persistent service should use 1.4.1 or newer and regenerate
+    the unit with `sz service install` using the private passphrase environment.
+
+---
+
 ## [1.4.0] - 2026-09-25
 
 Security and deployment update, including the previously unreleased June/August

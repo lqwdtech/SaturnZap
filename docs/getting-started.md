@@ -74,11 +74,11 @@ curl -LsSf https://raw.githubusercontent.com/lqwdtech/SaturnZap/main/install.sh 
 
 # Manual path: ldk-node is not yet on PyPI — use --find-links for the vendored wheel
 pip install saturnzap \
-  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.0
+  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.1
 
 # Or with uv
 uv pip install saturnzap \
-  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.0
+  --find-links https://github.com/lqwdtech/SaturnZap/releases/expanded_assets/v1.4.1
 ```
 
 ---
@@ -86,6 +86,8 @@ uv pip install saturnzap \
 ## Quick Start
 
 ### Upgrading to 1.4.0
+
+Use **1.4.1 or newer**: it corrects the generated systemd path syntax in 1.4.0.
 
 Rerun the installer to install the latest release. It verifies GitHub asset digests
 and replaces older tool installations. Source deployments use the new tag followed

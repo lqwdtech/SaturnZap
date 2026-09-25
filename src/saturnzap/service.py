@@ -80,10 +80,14 @@ def _render_env_file(passphrase: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _unit_quote(value: str) -> str:
+def _unit_value(value: str) -> str:
     if any(character in value for character in ("\n", "\r", "\0")):
         raise ValueError("Unsafe service path.")
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return value.replace("%", "%%")
+
+
+def _unit_quote(value: str) -> str:
+    escaped = _unit_value(value).replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
 
@@ -122,8 +126,8 @@ def generate_unit(passphrase_env: bool = True) -> str:
     return _UNIT_TEMPLATE.format(
         exec_start=exec_start,
         user=user,
-        env_path=_unit_quote(str(_ENV_PATH)),
-        work_dir=_unit_quote(work_dir),
+        env_path=_unit_value(str(_ENV_PATH)),
+        work_dir=_unit_value(work_dir),
         seed_path=_unit_quote(seed_path),
         data_path=_unit_quote(str(data_dir())),
         config_path=_unit_quote(str(config_dir())),

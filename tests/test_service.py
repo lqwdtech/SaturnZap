@@ -64,6 +64,20 @@ def test_generate_unit_is_valid_ini():
     assert "[Install]" in content
 
 
+def test_generated_unit_passes_systemd_verification(tmp_path):
+    import subprocess
+    from pathlib import Path
+
+    if not Path("/usr/bin/systemd-analyze").exists():
+        pytest.skip("systemd-analyze is unavailable on this platform")
+    (tmp_path / "saturnzap.service").write_text(service.generate_unit())
+    result = subprocess.run(
+        ["/usr/bin/systemd-analyze", "verify", "saturnzap.service"],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_generate_unit_sets_user(monkeypatch):
     monkeypatch.setenv("USER", "testuser")
     content = service.generate_unit()
