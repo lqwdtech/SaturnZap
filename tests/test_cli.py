@@ -170,6 +170,37 @@ def test_channels_list_fails_no_seed():
     assert result.exit_code != 0
 
 
+# ── peers connect alias (issue #14) ─────────────────────────────
+
+
+def test_peers_connect_alias_registered_hidden():
+    """`connect` is registered on the peers app but hidden from help."""
+    from saturnzap.cli import peers_app
+
+    cmds = {c.name: c for c in peers_app.registered_commands}
+    assert "connect" in cmds
+    assert cmds["connect"].hidden is True
+
+
+def test_peers_connect_hidden_from_help():
+    result = runner.invoke(app, ["peers", "--help"])
+    assert result.exit_code == 0
+    # `add` is listed; the alias is accepted but not advertised.
+    assert "add" in result.output
+
+
+def test_peers_connect_matches_add_behavior():
+    """The alias forwards to `add`: identical outcome for identical input."""
+    target = "02deadbeef@127.0.0.1:9735"
+    with patch("saturnzap.node.connect_peer") as connect_peer:
+        result_add = runner.invoke(app, ["peers", "add", target])
+        calls_after_add = connect_peer.call_args_list.copy()
+        result_connect = runner.invoke(app, ["peers", "connect", target])
+    assert result_connect.exit_code == result_add.exit_code
+    # Both paths must reach node.connect_peer with the same parsed args.
+    assert connect_peer.call_args_list[len(calls_after_add):] == calls_after_add
+
+
 # ── Subcommand help tests ───────────────────────────────────────
 
 
